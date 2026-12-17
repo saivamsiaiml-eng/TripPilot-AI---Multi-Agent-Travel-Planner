@@ -253,10 +253,6 @@ Desktop:
 
 ![TripPilot desktop planner](docs/screenshots/trippilot-home.png)
 
-Mobile:
-
-![TripPilot mobile planner](docs/screenshots/trippilot-mobile.png)
-
 These screenshots show the interface only; they do not imply live flight
 prices, availability, or bookings.
 
