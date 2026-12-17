@@ -11,10 +11,54 @@ import httpx
 logger = logging.getLogger(__name__)
 
 NOMINATIM_URL = "https://nominatim.openstreetmap.org/search"
-OVERPASS_URL = "https://overpass-api.de/api/interpreter"
+OVERPASS_BASE_URL = "https://ovp.dresel.systems"
+OVERPASS_ENDPOINTS = {
+    "europe": f"{OVERPASS_BASE_URL}/api/interpreter",
+    "north_america": f"{OVERPASS_BASE_URL}/api-na/interpreter",
+    "central_america": f"{OVERPASS_BASE_URL}/api-ca/interpreter",
+    "south_america": f"{OVERPASS_BASE_URL}/api-sa/interpreter",
+    "africa": f"{OVERPASS_BASE_URL}/api-af/interpreter",
+    "asia": f"{OVERPASS_BASE_URL}/api-as/interpreter",
+    "oceania": f"{OVERPASS_BASE_URL}/api-oc/interpreter",
+}
+OVERPASS_TIMEOUT = httpx.Timeout(
+    connect=3.0,
+    read=20.0,
+    write=3.0,
+    pool=3.0,
+)
+COUNTRY_REGIONS = {
+    "europe": frozenset(
+        "ad al at ax ba be bg by ch cy cz de dk ee es fi fo fr gb gg gi gr "
+        "hr hu ie im is it je li lt lu lv mc md me mk mt nl no pl pt ro rs "
+        "se si sk sm ua va xk".split()
+    ),
+    "north_america": frozenset("bm ca gl pm us".split()),
+    "central_america": frozenset(
+        "ag ai aw bb bq bs bz cr cu cw dm do gd gp gt ht hn jm kn ky lc mf "
+        "mq ms mx ni pa pr sx tc tt vc vg vi".split()
+    ),
+    "south_america": frozenset(
+        "ar bo br cl co ec fk gf gs gy pe py sr uy ve".split()
+    ),
+    "africa": frozenset(
+        "ao bf bi bj bw cd cf cg ci cm cv dj dz eg eh er et ga gh gm gn gq "
+        "gw io ke km lr ls ly ma mg ml mr mu mw mz na ne ng re rw sc sd sh "
+        "sl sn so ss st sz td tg tn tz ug yt za zm zw".split()
+    ),
+    "asia": frozenset(
+        "af ae am az bd bh bn bt cn ge hk id in iq ir il jo jp kg kh kp kr "
+        "kw kz la lb lk mm mn mo mv my np om ph pk ps qa sa sg sy tj tl tm "
+        "tw uz vn ye".split()
+    ),
+    "oceania": frozenset(
+        "as au cc ck cx fj fm gu hm ki mh mp nc nf nr nu nz pf pg pn pw sb "
+        "tk to tv um vu wf ws".split()
+    ),
+}
 OSM_ATTRIBUTION = "© OpenStreetMap contributors"
 OSM_LICENSE_URL = "https://www.openstreetmap.org/copyright"
-SEARCH_RADIUS_METERS = 5000
+SEARCH_RADIUS_METERS = 2500
 MAX_RESULTS = 100
 CACHE_TTL_SECONDS = 12 * 60 * 60
 MAX_CACHE_ENTRIES = 256
@@ -81,9 +125,8 @@ class OpenStreetMapPlaceSearch:
             "TRIPPILOT_NOMINATIM_URL",
             NOMINATIM_URL,
         )
-        self._overpass_url = overpass_url or os.environ.get(
-            "TRIPPILOT_OVERPASS_URL",
-            OVERPASS_URL,
+        self._overpass_url_override = overpass_url or os.environ.get(
+            "TRIPPILOT_OVERPASS_URL"
         )
         self._transport = transport
         self._request_interval_seconds = max(0.0, request_interval_seconds)
@@ -93,6 +136,7 @@ class OpenStreetMapPlaceSearch:
             write=3.0,
             pool=3.0,
         )
+        self._overpass_timeout = timeout or OVERPASS_TIMEOUT
         self._lock = threading.Lock()
         self._cache: OrderedDict[str, tuple[float, PlaceSearchResult]] = (
             OrderedDict()
@@ -138,7 +182,7 @@ class OpenStreetMapPlaceSearch:
                     "q": destination,
                     "format": "jsonv2",
                     "limit": 1,
-                    "addressdetails": 0,
+                    "addressdetails": 1,
                 },
             )
             if not isinstance(geocoded, list):
@@ -154,9 +198,14 @@ class OpenStreetMapPlaceSearch:
                     "accommodations": [],
                 }
 
+            result = geocoded[0]
+            if not isinstance(result, dict):
+                raise PlaceSearchError(
+                    "OpenStreetMap geocoding returned invalid coordinates."
+                )
             try:
-                latitude = float(geocoded[0]["lat"])
-                longitude = float(geocoded[0]["lon"])
+                latitude = float(result["lat"])
+                longitude = float(result["lon"])
             except (KeyError, TypeError, ValueError, IndexError) as exc:
                 raise PlaceSearchError(
                     "OpenStreetMap geocoding returned invalid coordinates."
@@ -171,13 +220,23 @@ class OpenStreetMapPlaceSearch:
                     "OpenStreetMap geocoding returned invalid coordinates."
                 )
 
+            address = result.get("address")
+            country_code = (
+                address.get("country_code")
+                if isinstance(address, dict)
+                else None
+            )
             overpass_query = self._build_overpass_query(latitude, longitude)
             try:
+                overpass_url = self._overpass_url_override or (
+                    self._regional_overpass_url(country_code, longitude)
+                )
                 response = self._request(
                     client,
-                    self._overpass_url,
+                    overpass_url,
                     method="POST",
                     data={"data": overpass_query},
+                    timeout=self._overpass_timeout,
                 )
             except PlaceSearchError as exc:
                 raise PlaceSearchError(
@@ -220,6 +279,42 @@ class OpenStreetMapPlaceSearch:
         }
 
     @staticmethod
+    def _regional_overpass_url(
+        country_code: object,
+        longitude: float,
+    ) -> str:
+        if not isinstance(country_code, str):
+            raise PlaceSearchError(
+                "Could not determine a regional OpenStreetMap search endpoint "
+                "for this destination."
+            )
+
+        normalized_code = country_code.casefold()
+        if normalized_code == "ru":
+            region = "europe" if longitude < 60 else "asia"
+        elif normalized_code == "kz":
+            region = "europe" if longitude < 60 else "asia"
+        elif normalized_code == "tr":
+            region = "europe" if longitude < 30 else "asia"
+        else:
+            region = next(
+                (
+                    name
+                    for name, country_codes in COUNTRY_REGIONS.items()
+                    if normalized_code in country_codes
+                ),
+                None,
+            )
+
+        if region is None:
+            raise PlaceSearchError(
+                "No free regional OpenStreetMap search endpoint is configured "
+                "for this destination. Set TRIPPILOT_OVERPASS_URL to a "
+                "compatible endpoint."
+            )
+        return OVERPASS_ENDPOINTS[region]
+
+    @staticmethod
     def _build_overpass_query(latitude: float, longitude: float) -> str:
         location = f"{latitude:.6f},{longitude:.6f}"
         return (
@@ -244,6 +339,7 @@ class OpenStreetMapPlaceSearch:
         method: str = "GET",
         params: dict[str, str | int] | None = None,
         data: dict[str, str] | None = None,
+        timeout: httpx.Timeout | None = None,
     ) -> object:
         wait_seconds = self._request_interval_seconds - (
             time.monotonic() - self._last_request_at
@@ -258,6 +354,7 @@ class OpenStreetMapPlaceSearch:
                 url,
                 params=params,
                 data=data,
+                timeout=timeout or self._timeout,
             )
             response.raise_for_status()
             payload = response.json()

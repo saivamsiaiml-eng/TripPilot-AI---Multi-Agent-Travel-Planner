@@ -28,7 +28,7 @@ LangGraph supervisor
     |-- Nominatim: geocode the submitted destination only
     |       |
     |       v
-    |   Overpass API: named OpenStreetMap places within 5 km
+    |   Regional Overpass API: named OpenStreetMap places within 2.5 km
     |       +-- Accommodation agent: mapped lodging locations
     |       +-- Activity agent: mapped attractions, parks, cafes, restaurants
     |             \-- Wikipedia Geosearch fallback: nearby English articles
@@ -51,10 +51,14 @@ background or scheduled queries.
   attribution, and prohibits autocomplete. TripPilot serializes upstream
   requests and keeps a 12-hour in-memory cache.
 - [Overpass API](https://wiki.openstreetmap.org/wiki/Overpass_API) is queried
-  once per uncached destination, with a 5 km radius and at most 100 returned
-  map elements. Public community servers can be busy and have no availability
-  guarantee; temporary errors are reported rather than replaced with sample
-  data.
+  once per uncached destination through the free, no-key
+  [DRESEL regional instances](https://wiki.openstreetmap.org/wiki/Overpass_API#Public_Overpass_API_instances).
+  Nominatim's country code selects the regional endpoint; Russia, Kazakhstan,
+  and Turkey are routed by longitude. Searches use a 2.5 km radius and return
+  at most 100 map elements. The public service documents a limit of four
+  parallel queries per IP per region, may be busy, and has no availability
+  guarantee. TripPilot serializes requests within a process and reports
+  temporary errors rather than substituting sample data.
 - [OpenStreetMap data](https://www.openstreetmap.org/copyright) is licensed
   under ODbL. The interface links the required attribution and license. These
   map points do not provide room inventory, availability, ratings, or prices.
@@ -139,8 +143,9 @@ services. Live searches only run when you submit the planning form. The API
 reads `TRIPPILOT_CORS_ORIGINS` from its environment; local defaults allow the
 two common localhost origins on port 3000. The optional
 `TRIPPILOT_OSM_USER_AGENT` setting can identify your public project and contact.
-Set `TRIPPILOT_NOMINATIM_URL` or `TRIPPILOT_OVERPASS_URL` to switch public
-endpoints if needed, without changing code. Replace the sample
+Regional Overpass routing is automatic. Set `TRIPPILOT_NOMINATIM_URL` or
+`TRIPPILOT_OVERPASS_URL` only to use a compatible alternate public endpoint.
+Replace the sample
 `TRIPPILOT_WIKIPEDIA_USER_AGENT` with a descriptive project URL or contact
 before publishing requests.
 The frontend reads `NEXT_PUBLIC_API_BASE_URL` and defaults to
@@ -159,18 +164,19 @@ The frontend reads `NEXT_PUBLIC_API_BASE_URL` and defaults to
 
 ## Current limitations
 
-- OpenStreetMap coverage and names vary by destination; the 5 km query is a
+- OpenStreetMap coverage and names vary by destination; the 2.5 km query is a
   limited nearby map listing, not a complete or ranked search.
 - The in-memory rate limiter and cache are process-local and intended for a
   single local development worker. Do not expose this public endpoint to
   uncontrolled production traffic; usage limits apply across the whole app.
-- In the current live smoke test, Nominatim geocoded Tokyo, but global Overpass
-  endpoints timed out or returned server errors. A reachable `overpass.osm.ch`
-  instance returned Swiss-area data, not Tokyo data, so it is not used as a
-  global fallback. The workflow now tries Wikipedia Geosearch for nearby
-  article references when OSM activity data are absent; the live Tokyo test
-  returned 10 linked English articles, while lodging remained unavailable.
-  These references are not confirmed attractions or reservations.
+- Public regional Overpass instances do not guarantee availability. The
+  workflow tries Wikipedia Geosearch for nearby article references when OSM
+  activity data are unavailable; these are not confirmed attractions or
+  reservations.
+- A live Tokyo planning request verified automatic Asia-region routing and
+  returned 90 mapped activity listings and 7 mapped accommodation features.
+  The itinerary draft used the returned OSM activities. This confirms one
+  successful request, not ongoing endpoint availability or listing quality.
 - Wikipedia results are limited to English articles with coordinates. Coverage
   is sparse and does not provide curated activities, accommodation inventory,
   prices, ratings, opening hours, or bookings. A failed Wikipedia request is
