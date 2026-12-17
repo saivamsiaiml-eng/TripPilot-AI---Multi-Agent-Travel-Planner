@@ -25,9 +25,68 @@ type TripForm = {
 };
 
 type Feedback = {
-  kind: "success" | "error";
+  kind: "error";
   message: string;
 };
+
+type SpecialistResult = {
+  status: "not_configured";
+  results_count: 0;
+  message: string;
+};
+
+type BudgetAssessment = {
+  status: "unavailable";
+  currency: string;
+  estimated_total: null;
+  remaining_budget: null;
+  message: string;
+};
+
+type TripPlanResult = {
+  status: "incomplete";
+  summary: string;
+  flight: SpecialistResult;
+  accommodation: SpecialistResult;
+  activity: SpecialistResult;
+  budget: BudgetAssessment;
+};
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function isSpecialistResult(value: unknown): value is SpecialistResult {
+  return (
+    isRecord(value) &&
+    value.status === "not_configured" &&
+    value.results_count === 0 &&
+    typeof value.message === "string"
+  );
+}
+
+function isBudgetAssessment(value: unknown): value is BudgetAssessment {
+  return (
+    isRecord(value) &&
+    value.status === "unavailable" &&
+    typeof value.currency === "string" &&
+    value.estimated_total === null &&
+    value.remaining_budget === null &&
+    typeof value.message === "string"
+  );
+}
+
+function isTripPlanResult(value: unknown): value is TripPlanResult {
+  return (
+    isRecord(value) &&
+    value.status === "incomplete" &&
+    typeof value.summary === "string" &&
+    isSpecialistResult(value.flight) &&
+    isSpecialistResult(value.accommodation) &&
+    isSpecialistResult(value.activity) &&
+    isBudgetAssessment(value.budget)
+  );
+}
 
 function getApiErrorMessage(body: unknown): string | undefined {
   if (typeof body !== "object" || body === null || !("detail" in body)) {
@@ -73,6 +132,7 @@ export default function Home() {
   });
   const [preferences, setPreferences] = useState<string[]>([]);
   const [feedback, setFeedback] = useState<Feedback | null>(null);
+  const [tripPlan, setTripPlan] = useState<TripPlanResult | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   useEffect(() => {
@@ -121,10 +181,11 @@ export default function Home() {
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setFeedback(null);
+    setTripPlan(null);
     setIsSubmitting(true);
 
     try {
-      const response = await fetch(`${API_BASE_URL}/api/v1/trips/validate`, {
+      const response = await fetch(`${API_BASE_URL}/api/v1/trips/plan`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -143,16 +204,11 @@ export default function Home() {
         );
       }
 
-      if (
-        typeof body !== "object" ||
-        body === null ||
-        !("message" in body) ||
-        typeof body.message !== "string"
-      ) {
-        throw new Error("The API returned an invalid validation response.");
+      if (!isTripPlanResult(body)) {
+        throw new Error("The API returned an invalid trip-plan response.");
       }
 
-      setFeedback({ kind: "success", message: body.message });
+      setTripPlan(body);
     } catch (error) {
       setFeedback({
         kind: "error",
@@ -398,7 +454,9 @@ export default function Home() {
 
             <div className="form-submit-row">
               <button className="submit-button" disabled={isSubmitting}>
-                {isSubmitting ? "Checking details..." : "Check my trip details"}
+                {isSubmitting
+                  ? "Running local workflow..."
+                  : "Run the planning workflow"}
                 <span aria-hidden="true">-&gt;</span>
               </button>
               <p>
@@ -410,6 +468,52 @@ export default function Home() {
               </p>
             </div>
           </form>
+
+          {tripPlan && (
+            <div
+              aria-labelledby="planning-results-title"
+              className="planning-results"
+              role="region"
+            >
+              <div className="planning-results-heading">
+                <p className="step-label">SUPERVISOR REPORT</p>
+                <h3 id="planning-results-title">Planning workflow finished</h3>
+                <p>{tripPlan.summary}</p>
+              </div>
+
+              <div className="agent-result-grid">
+                {[
+                  { name: "Flight agent", report: tripPlan.flight },
+                  {
+                    name: "Accommodation agent",
+                    report: tripPlan.accommodation,
+                  },
+                  { name: "Activity agent", report: tripPlan.activity },
+                ].map(({ name, report }) => (
+                  <article className="agent-result-card" key={name}>
+                    <div className="agent-card-heading">
+                      <h4>{name}</h4>
+                      <span className="agent-status-pill">Not connected</span>
+                    </div>
+                    <p>{report.message}</p>
+                    <small>{report.results_count} live results</small>
+                  </article>
+                ))}
+              </div>
+
+              <div className="budget-result-card">
+                <div className="agent-card-heading">
+                  <h4>Budget agent</h4>
+                  <span className="agent-status-pill">Estimate unavailable</span>
+                </div>
+                <p>{tripPlan.budget.message}</p>
+                <small>
+                  {tripPlan.budget.currency}: no total or remaining budget
+                  calculated
+                </small>
+              </div>
+            </div>
+          )}
         </section>
       </section>
 
@@ -446,8 +550,8 @@ export default function Home() {
           TripPilot AI
         </a>
         <p>
-          Phase 2 preview. Trip details are validated but not saved; no live
-          search, payment, or booking is performed.
+          Phase 3 local orchestration preview. No live search, data storage,
+          payment, or booking is performed.
         </p>
       </footer>
     </main>

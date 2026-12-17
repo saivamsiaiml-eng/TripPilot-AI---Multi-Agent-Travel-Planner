@@ -7,6 +7,8 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.agents.graph import planner_graph
+
 
 class TripRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
@@ -38,14 +40,37 @@ class HealthResponse(BaseModel):
 class TripValidationResponse(BaseModel):
     status: Literal["validated"] = "validated"
     message: str = (
-        "Trip details are valid. Planning, live searches, and booking are not "
-        "implemented yet; no data was saved."
+        "Trip details are valid. No live search, planning workflow, or save was "
+        "performed."
     )
+
+
+class SpecialistResponse(BaseModel):
+    status: Literal["not_configured"]
+    results_count: Literal[0]
+    message: str
+
+
+class BudgetResponse(BaseModel):
+    status: Literal["unavailable"]
+    currency: str
+    estimated_total: Decimal | None
+    remaining_budget: Decimal | None
+    message: str
+
+
+class TripPlanResponse(BaseModel):
+    status: Literal["incomplete"]
+    summary: str
+    flight: SpecialistResponse
+    accommodation: SpecialistResponse
+    activity: SpecialistResponse
+    budget: BudgetResponse
 
 
 app = FastAPI(
     title="TripPilot AI API",
-    description="Local API foundation for the TripPilot AI travel planner.",
+    description="Local API and LangGraph workflow for the TripPilot AI planner.",
     version="0.1.0",
 )
 
@@ -78,3 +103,20 @@ def health_check() -> HealthResponse:
 )
 def validate_trip(_: TripRequest) -> TripValidationResponse:
     return TripValidationResponse()
+
+
+@app.post(
+    "/api/v1/trips/plan",
+    response_model=TripPlanResponse,
+    tags=["trips"],
+)
+def plan_trip(request: TripRequest) -> TripPlanResponse:
+    result = planner_graph.invoke({"trip": request.model_dump()})
+    return TripPlanResponse(
+        status=result["status"],
+        summary=result["summary"],
+        flight=result["flight"],
+        accommodation=result["accommodation"],
+        activity=result["activity"],
+        budget=result["budget"],
+    )

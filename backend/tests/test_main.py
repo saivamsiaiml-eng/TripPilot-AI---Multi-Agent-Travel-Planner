@@ -47,10 +47,28 @@ def test_trip_validation_is_explicit_about_unimplemented_planning() -> None:
     assert response.json() == {
         "status": "validated",
         "message": (
-            "Trip details are valid. Planning, live searches, and booking are "
-            "not implemented yet; no data was saved."
+            "Trip details are valid. No live search, planning workflow, or save "
+            "was performed."
         ),
     }
+
+
+def test_plan_runs_all_specialists_without_claiming_live_results() -> None:
+    response = api_request("POST", "/api/v1/trips/plan", json=VALID_TRIP)
+
+    assert response.status_code == 200
+    result = response.json()
+    assert result["status"] == "incomplete"
+    assert result["flight"]["status"] == "not_configured"
+    assert result["accommodation"]["status"] == "not_configured"
+    assert result["activity"]["status"] == "not_configured"
+    assert result["flight"]["results_count"] == 0
+    assert result["accommodation"]["results_count"] == 0
+    assert result["activity"]["results_count"] == 0
+    assert result["budget"]["status"] == "unavailable"
+    assert result["budget"]["currency"] == "USD"
+    assert result["budget"]["estimated_total"] is None
+    assert result["budget"]["remaining_budget"] is None
 
 
 @pytest.mark.parametrize("return_date", ["2027-05-10", "2027-05-09"])
