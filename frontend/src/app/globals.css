@@ -57,6 +57,142 @@ input:focus-visible {
   justify-content: space-between;
 }
 
+.account-panel {
+  align-items: center;
+  background: #fff;
+  border: 1px solid #e8ece6;
+  border-radius: 14px;
+  display: grid;
+  gap: 18px 28px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  margin-top: 20px;
+  padding: 18px 22px;
+}
+
+.account-copy .step-label {
+  margin: 0 0 7px;
+}
+
+.account-copy h2 {
+  font-size: 15px;
+  margin: 0;
+}
+
+.account-copy > p:last-child {
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.6;
+  margin: 7px 0 0;
+  max-width: 470px;
+}
+
+.account-controls {
+  align-items: flex-end;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.oauth-buttons,
+.saved-trip-controls,
+.account-user {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+.oauth-button,
+.saved-trip-controls select {
+  background: #f7f9f5;
+  border: 1px solid #dfe6dc;
+  border-radius: 8px;
+  color: var(--ink);
+  font-size: 10px;
+  min-height: 36px;
+  padding: 0 11px;
+}
+
+.oauth-button {
+  cursor: pointer;
+  font-weight: 700;
+}
+
+.oauth-button span {
+  color: var(--muted);
+  font-size: 8px;
+  font-weight: 400;
+}
+
+.oauth-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.62;
+}
+
+.account-user {
+  color: #64736a;
+  font-size: 10px;
+}
+
+.account-text-button {
+  background: transparent;
+  border: 0;
+  color: #476943;
+  cursor: pointer;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 6px 3px;
+}
+
+.account-text-button:disabled {
+  cursor: wait;
+  opacity: 0.6;
+}
+
+.delete-trip-button {
+  color: #9c3d2c;
+}
+
+.saved-trip-controls select {
+  max-width: min(320px, 55vw);
+}
+
+.account-loading {
+  color: var(--muted);
+  font-size: 10px;
+  margin: 0;
+}
+
+.account-feedback {
+  border-radius: 7px;
+  font-size: 10px;
+  grid-column: 1 / -1;
+  line-height: 1.5;
+  margin: 0;
+  padding: 8px 10px;
+}
+
+.account-feedback.error {
+  background: #fff0ec;
+  color: #9c3d2c;
+}
+
+.account-feedback.success {
+  background: #edf5e6;
+  color: #31593d;
+}
+
+.visually-hidden {
+  clip: rect(0, 0, 0, 0);
+  clip-path: inset(50%);
+  height: 1px;
+  overflow: hidden;
+  position: absolute;
+  white-space: nowrap;
+  width: 1px;
+}
+
 .brand {
   align-items: center;
   display: inline-flex;
@@ -557,6 +693,36 @@ input:focus-visible {
   margin: 8px 0 15px;
 }
 
+.saved-trip-actions {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 0 0 14px;
+}
+
+.save-trip-button {
+  background: var(--ink);
+  border: 0;
+  border-radius: 8px;
+  color: #fff;
+  cursor: pointer;
+  font-size: 10px;
+  font-weight: 700;
+  min-height: 35px;
+  padding: 0 13px;
+}
+
+.save-trip-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.saved-trip-actions small {
+  color: #758179;
+  font-size: 9px;
+}
+
 .agent-result-grid {
   display: grid;
   gap: 9px;
@@ -911,6 +1077,28 @@ input:focus-visible {
 
   .site-header {
     height: 70px;
+  }
+
+  .account-panel {
+    align-items: flex-start;
+    grid-template-columns: 1fr;
+    margin-top: 14px;
+    padding: 16px;
+  }
+
+  .account-controls {
+    align-items: flex-start;
+    width: 100%;
+  }
+
+  .oauth-buttons,
+  .saved-trip-controls,
+  .account-user {
+    justify-content: flex-start;
+  }
+
+  .saved-trip-controls select {
+    max-width: calc(100vw - 130px);
   }
 
   .header-nav {

@@ -1,0 +1,12 @@
+TripPilot AI database migrations
+
+Set DATABASE_URL before running Alembic. The local Compose API service applies
+pending migrations before it starts.
+
+From the backend directory:
+
+    .venv\Scripts\alembic.exe upgrade head
+    .venv\Scripts\alembic.exe downgrade -1
+
+Do not edit an already-applied migration. Create a new revision for schema
+changes and review the generated upgrade and downgrade operations before use.

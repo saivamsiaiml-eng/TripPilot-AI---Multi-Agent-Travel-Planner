@@ -95,6 +95,47 @@ type TripPlanResult = {
   itinerary: ItineraryResult;
 };
 
+type PlannedTrip = Omit<TripForm, "budget" | "travelers"> & {
+  budget: number;
+  travelers: number;
+  preferences: string[];
+};
+
+type AuthStatus = {
+  authenticated: boolean;
+  user_id?: string | null;
+  provider?: "google" | "github" | null;
+  email?: string | null;
+  display_name?: string | null;
+  csrf_token?: string | null;
+};
+
+type OAuthProviderStatus = {
+  provider: "google" | "github";
+  enabled: boolean;
+};
+
+type SavedTripSummary = {
+  id: string;
+  title: string;
+  origin: string;
+  destination: string;
+  departure_date: string;
+  return_date: string;
+  budget: string;
+  currency: string;
+  created_at: string;
+};
+
+type SavedTripDetails = SavedTripSummary & {
+  trip: Omit<TripForm, "budget" | "travelers"> & {
+    budget: string;
+    travelers: number;
+    preferences: string[];
+  };
+  plan: TripPlanResult;
+};
+
 type TestCheckoutSession = {
   session_id: string;
   checkout_url: string;
@@ -295,6 +336,79 @@ function isTestCheckoutSession(value: unknown): value is TestCheckoutSession {
   );
 }
 
+function isAuthStatus(value: unknown): value is AuthStatus {
+  return (
+    isRecord(value) &&
+    typeof value.authenticated === "boolean" &&
+    (value.user_id === undefined ||
+      value.user_id === null ||
+      typeof value.user_id === "string") &&
+    (value.provider === undefined ||
+      value.provider === null ||
+      value.provider === "google" ||
+      value.provider === "github") &&
+    (value.email === undefined ||
+      value.email === null ||
+      typeof value.email === "string") &&
+    (value.display_name === undefined ||
+      value.display_name === null ||
+      typeof value.display_name === "string") &&
+    (value.csrf_token === undefined ||
+      value.csrf_token === null ||
+      typeof value.csrf_token === "string")
+  );
+}
+
+function isOAuthProviderStatus(
+  value: unknown,
+): value is OAuthProviderStatus {
+  return (
+    isRecord(value) &&
+    (value.provider === "google" || value.provider === "github") &&
+    typeof value.enabled === "boolean"
+  );
+}
+
+function isSavedTripSummary(value: unknown): value is SavedTripSummary {
+  return (
+    isRecord(value) &&
+    typeof value.id === "string" &&
+    typeof value.title === "string" &&
+    typeof value.origin === "string" &&
+    typeof value.destination === "string" &&
+    typeof value.departure_date === "string" &&
+    typeof value.return_date === "string" &&
+    typeof value.budget === "string" &&
+    typeof value.currency === "string" &&
+    typeof value.created_at === "string"
+  );
+}
+
+function isSavedTripDetails(value: unknown): value is SavedTripDetails {
+  const record = isRecord(value) ? value : null;
+  if (!record) {
+    return false;
+  }
+  const tripValue = record["trip"];
+  const planValue = record["plan"];
+  if (!isSavedTripSummary(record) || !isRecord(tripValue)) {
+    return false;
+  }
+  const trip = tripValue;
+  return (
+    typeof trip.origin === "string" &&
+    typeof trip.destination === "string" &&
+    typeof trip.budget === "string" &&
+    typeof trip.currency === "string" &&
+    typeof trip.departure_date === "string" &&
+    typeof trip.return_date === "string" &&
+    typeof trip.travelers === "number" &&
+    Array.isArray(trip.preferences) &&
+    trip.preferences.every((item: unknown) => typeof item === "string") &&
+    isTripPlanResult(planValue)
+  );
+}
+
 function getApiErrorMessage(body: unknown): string | undefined {
   if (typeof body !== "object" || body === null || !("detail" in body)) {
     return undefined;
@@ -340,7 +454,20 @@ export default function Home() {
   const [preferences, setPreferences] = useState<string[]>([]);
   const [feedback, setFeedback] = useState<Feedback | null>(null);
   const [tripPlan, setTripPlan] = useState<TripPlanResult | null>(null);
+  const [plannedTrip, setPlannedTrip] = useState<PlannedTrip | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
+  const [oauthProviders, setOauthProviders] = useState<
+    OAuthProviderStatus[]
+  >([]);
+  const [authIssue, setAuthIssue] = useState("");
+  const [authNotice, setAuthNotice] = useState("");
+  const [savedTrips, setSavedTrips] = useState<SavedTripSummary[]>([]);
+  const [selectedSavedTripId, setSelectedSavedTripId] = useState("");
+  const [isSavingTrip, setIsSavingTrip] = useState(false);
+  const [isLoadingSavedTrip, setIsLoadingSavedTrip] = useState(false);
+  const [isDeletingSavedTrip, setIsDeletingSavedTrip] = useState(false);
+  const [isSigningOut, setIsSigningOut] = useState(false);
   const [testCheckoutApproved, setTestCheckoutApproved] = useState(false);
   const [isStartingTestCheckout, setIsStartingTestCheckout] = useState(false);
   const [testCheckoutIssue, setTestCheckoutIssue] = useState("");
@@ -373,6 +500,97 @@ export default function Home() {
     return () => controller.abort();
   }, []);
 
+  useEffect(() => {
+    const controller = new AbortController();
+    const params = new URLSearchParams(window.location.search);
+    const authResult = params.get("auth");
+    if (authResult) {
+      window.history.replaceState({}, "", window.location.pathname);
+    }
+
+    async function loadAccount() {
+      try {
+        const [providersResponse, authResponse] = await Promise.all([
+          fetch(`${API_BASE_URL}/api/v1/auth/providers`, {
+            credentials: "include",
+            signal: controller.signal,
+          }),
+          fetch(`${API_BASE_URL}/api/v1/auth/me`, {
+            credentials: "include",
+            signal: controller.signal,
+          }),
+        ]);
+        const providersBody: unknown = await providersResponse.json();
+        const authBody: unknown = await authResponse.json();
+        if (!providersResponse.ok || !Array.isArray(providersBody)) {
+          throw new Error(
+            getApiErrorMessage(providersBody) ??
+              "Could not load sign-in provider settings.",
+          );
+        }
+        if (!providersBody.every(isOAuthProviderStatus)) {
+          throw new Error("The API returned invalid sign-in provider data.");
+        }
+        if (!authResponse.ok || !isAuthStatus(authBody)) {
+          throw new Error(
+            getApiErrorMessage(authBody) ??
+              "Could not load the current sign-in status.",
+          );
+        }
+        if (controller.signal.aborted) {
+          return;
+        }
+        setOauthProviders(providersBody);
+        setAuthStatus(authBody);
+        if (authResult === "connected") {
+          setAuthNotice("You are signed in. Your trips can now be saved.");
+        } else if (authResult === "error") {
+          setAuthIssue("Sign-in was not completed. Please try again.");
+        }
+
+        if (!authBody.authenticated) {
+          setSavedTrips([]);
+          return;
+        }
+
+        const tripsResponse = await fetch(
+          `${API_BASE_URL}/api/v1/trips/saved`,
+          {
+            credentials: "include",
+            signal: controller.signal,
+          },
+        );
+        const tripsBody: unknown = await tripsResponse.json();
+        if (
+          !tripsResponse.ok ||
+          !Array.isArray(tripsBody) ||
+          !tripsBody.every(isSavedTripSummary)
+        ) {
+          throw new Error(
+            getApiErrorMessage(tripsBody) ??
+              "Could not load your saved trips.",
+          );
+        }
+        if (!controller.signal.aborted) {
+          setSavedTrips(tripsBody);
+          setAuthIssue("");
+        }
+      } catch (error) {
+        if (controller.signal.aborted) {
+          return;
+        }
+        setAuthIssue(
+          error instanceof Error
+            ? error.message
+            : "Could not load account information.",
+        );
+      }
+    }
+
+    void loadAccount();
+    return () => controller.abort();
+  }, []);
+
   function updateField<Key extends keyof TripForm>(
     field: Key,
     value: TripForm[Key],
@@ -397,15 +615,16 @@ export default function Home() {
     setIsSubmitting(true);
 
     try {
+      const request: PlannedTrip = {
+        ...form,
+        budget: Number(form.budget),
+        travelers: Number(form.travelers),
+        preferences,
+      };
       const response = await fetch(`${API_BASE_URL}/api/v1/trips/plan`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          ...form,
-          budget: Number(form.budget),
-          travelers: Number(form.travelers),
-          preferences,
-        }),
+        body: JSON.stringify(request),
       });
 
       const body: unknown = await response.json();
@@ -421,6 +640,7 @@ export default function Home() {
       }
 
       setTripPlan(body);
+      setPlannedTrip(request);
     } catch (error) {
       setFeedback({
         kind: "error",
@@ -431,6 +651,186 @@ export default function Home() {
       });
     } finally {
       setIsSubmitting(false);
+    }
+  }
+
+  async function saveCurrentTrip() {
+    if (!plannedTrip || !tripPlan || !authStatus?.csrf_token) {
+      setAuthIssue("Sign in again before saving this trip.");
+      return;
+    }
+    setAuthIssue("");
+    setAuthNotice("");
+    setIsSavingTrip(true);
+    try {
+      const response = await fetch(`${API_BASE_URL}/api/v1/trips/saved`, {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRF-Token": authStatus.csrf_token,
+        },
+        body: JSON.stringify({
+          title: `${plannedTrip.destination.slice(0, 100)} · ${plannedTrip.departure_date}`,
+          trip: plannedTrip,
+          plan: tripPlan,
+        }),
+      });
+      const body: unknown = await response.json();
+      if (!response.ok) {
+        throw new Error(
+          getApiErrorMessage(body) ??
+            `Saving this trip failed with HTTP ${response.status}`,
+        );
+      }
+      if (!isSavedTripDetails(body)) {
+        throw new Error("The API returned an invalid saved trip.");
+      }
+      setSelectedSavedTripId(body.id);
+      setAuthNotice("Trip saved to your account.");
+      const tripsResponse = await fetch(
+        `${API_BASE_URL}/api/v1/trips/saved`,
+        { credentials: "include" },
+      );
+      const tripsBody: unknown = await tripsResponse.json();
+      if (
+        !tripsResponse.ok ||
+        !Array.isArray(tripsBody) ||
+        !tripsBody.every(isSavedTripSummary)
+      ) {
+        throw new Error(
+          getApiErrorMessage(tripsBody) ?? "Could not refresh saved trips.",
+        );
+      }
+      setSavedTrips(tripsBody);
+    } catch (error) {
+      setAuthIssue(
+        error instanceof Error ? error.message : "Could not save this trip.",
+      );
+    } finally {
+      setIsSavingTrip(false);
+    }
+  }
+
+  async function restoreSavedTrip(tripId: string) {
+    setSelectedSavedTripId(tripId);
+    if (!tripId) {
+      return;
+    }
+    setAuthIssue("");
+    setAuthNotice("");
+    setIsLoadingSavedTrip(true);
+    try {
+      const response = await fetch(
+        `${API_BASE_URL}/api/v1/trips/saved/${encodeURIComponent(tripId)}`,
+        { credentials: "include" },
+      );
+      const body: unknown = await response.json();
+      if (!response.ok) {
+        throw new Error(
+          getApiErrorMessage(body) ??
+            `Loading this trip failed with HTTP ${response.status}`,
+        );
+      }
+      if (!isSavedTripDetails(body)) {
+        throw new Error("The API returned an invalid saved trip.");
+      }
+      setForm({
+        origin: body.trip.origin,
+        destination: body.trip.destination,
+        budget: body.trip.budget,
+        currency: body.trip.currency,
+        departure_date: body.trip.departure_date,
+        return_date: body.trip.return_date,
+        travelers: String(body.trip.travelers),
+      });
+      setPreferences(body.trip.preferences);
+      setPlannedTrip({
+        ...body.trip,
+        budget: Number(body.trip.budget),
+        travelers: Number(body.trip.travelers),
+      });
+      setTripPlan(body.plan);
+      setFeedback(null);
+      setAuthNotice(`Loaded ${body.title}.`);
+    } catch (error) {
+      setAuthIssue(
+        error instanceof Error ? error.message : "Could not load this trip.",
+      );
+    } finally {
+      setIsLoadingSavedTrip(false);
+    }
+  }
+
+  async function deleteSelectedTrip() {
+    if (!selectedSavedTripId || !authStatus?.csrf_token) {
+      return;
+    }
+    setAuthIssue("");
+    setAuthNotice("");
+    setIsDeletingSavedTrip(true);
+    try {
+      const response = await fetch(
+        `${API_BASE_URL}/api/v1/trips/saved/${encodeURIComponent(
+          selectedSavedTripId,
+        )}`,
+        {
+          method: "DELETE",
+          credentials: "include",
+          headers: { "X-CSRF-Token": authStatus.csrf_token },
+        },
+      );
+      if (!response.ok) {
+        const body: unknown = await response.json();
+        throw new Error(
+          getApiErrorMessage(body) ??
+            `Deleting this trip failed with HTTP ${response.status}`,
+        );
+      }
+      setSavedTrips((current) =>
+        current.filter((trip) => trip.id !== selectedSavedTripId),
+      );
+      setSelectedSavedTripId("");
+      setAuthNotice("Saved trip deleted.");
+    } catch (error) {
+      setAuthIssue(
+        error instanceof Error ? error.message : "Could not delete this trip.",
+      );
+    } finally {
+      setIsDeletingSavedTrip(false);
+    }
+  }
+
+  async function signOut() {
+    if (!authStatus?.csrf_token) {
+      setAuthIssue("Refresh your sign-in before signing out.");
+      return;
+    }
+    setAuthIssue("");
+    setIsSigningOut(true);
+    try {
+      const response = await fetch(`${API_BASE_URL}/api/v1/auth/logout`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "X-CSRF-Token": authStatus.csrf_token },
+      });
+      if (!response.ok) {
+        const body: unknown = await response.json();
+        throw new Error(
+          getApiErrorMessage(body) ??
+            `Sign-out failed with HTTP ${response.status}`,
+        );
+      }
+      setAuthStatus({ authenticated: false });
+      setSavedTrips([]);
+      setSelectedSavedTripId("");
+      setAuthNotice("You have signed out.");
+    } catch (error) {
+      setAuthIssue(
+        error instanceof Error ? error.message : "Could not sign out.",
+      );
+    } finally {
+      setIsSigningOut(false);
     }
   }
 
@@ -499,6 +899,123 @@ export default function Home() {
           Thoughtful travel starts here
         </span>
       </header>
+
+      <section className="account-panel" aria-label="Account and saved trips">
+        <div className="account-copy">
+          <p className="step-label">YOUR TRIPPILOT ACCOUNT</p>
+          <h2>
+            {authStatus?.authenticated
+              ? `Welcome${authStatus.display_name ? `, ${authStatus.display_name}` : ""}`
+              : "Keep your trip plans together"}
+          </h2>
+          <p>
+            Sign in with Google or GitHub to privately save and revisit trip
+            planning snapshots. TripPilot does not access your Gmail inbox.
+          </p>
+        </div>
+        <div className="account-controls">
+          {authStatus?.authenticated ? (
+            <>
+              <div className="account-user">
+                <span>
+                  {authStatus.email ??
+                    `${authStatus.provider ?? "OAuth"} account`}
+                </span>
+                <button
+                  className="account-text-button"
+                  disabled={isSigningOut}
+                  onClick={() => void signOut()}
+                  type="button"
+                >
+                  {isSigningOut ? "Signing out..." : "Sign out"}
+                </button>
+              </div>
+              <div className="saved-trip-controls">
+                <label className="visually-hidden" htmlFor="saved-trips">
+                  Load a saved trip
+                </label>
+                <select
+                  id="saved-trips"
+                  onChange={(event) =>
+                    void restoreSavedTrip(event.currentTarget.value)
+                  }
+                  value={selectedSavedTripId}
+                >
+                  <option value="">
+                    {savedTrips.length > 0
+                      ? `Saved trips (${savedTrips.length})`
+                      : "No saved trips yet"}
+                  </option>
+                  {savedTrips.map((trip) => (
+                    <option key={trip.id} value={trip.id}>
+                      {trip.title}
+                    </option>
+                  ))}
+                </select>
+                {selectedSavedTripId && (
+                  <button
+                    className="account-text-button delete-trip-button"
+                    disabled={isDeletingSavedTrip}
+                    onClick={() => void deleteSelectedTrip()}
+                    type="button"
+                  >
+                    {isDeletingSavedTrip ? "Deleting..." : "Delete"}
+                  </button>
+                )}
+              </div>
+              {isLoadingSavedTrip && (
+                <p className="account-loading" role="status">
+                  Loading saved trip...
+                </p>
+              )}
+            </>
+          ) : authStatus ? (
+            <div className="oauth-buttons">
+              {(["google", "github"] as const).map((provider) => {
+                const providerStatus = oauthProviders.find(
+                  (item) => item.provider === provider,
+                );
+                const enabled = providerStatus?.enabled ?? false;
+                return (
+                  <button
+                    className="oauth-button"
+                    disabled={!enabled}
+                    key={provider}
+                    onClick={() =>
+                      window.open(
+                        `${API_BASE_URL}/api/v1/auth/${provider}/login`,
+                        "_self",
+                      )
+                    }
+                    title={
+                      enabled
+                        ? `Continue with ${provider === "google" ? "Google" : "GitHub"}`
+                        : "Configure OAuth credentials in the local backend environment."
+                    }
+                    type="button"
+                  >
+                    Continue with{" "}
+                    {provider === "google" ? "Google" : "GitHub"}
+                    {!enabled && <span> · Not configured</span>}
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <p className="account-loading" role="status">
+              Checking sign-in options...
+            </p>
+          )}
+        </div>
+        {(authIssue || authNotice) && (
+          <p
+            className={`account-feedback ${authIssue ? "error" : "success"}`}
+            role={authIssue ? "alert" : "status"}
+          >
+            {authIssue || authNotice}
+          </p>
+        )}
+      </section>
 
       <section className="hero-section" aria-labelledby="hero-title">
         <div className="hero-copy">
@@ -736,6 +1253,26 @@ export default function Home() {
                 <h3 id="planning-results-title">Planning workflow finished</h3>
                 <p>{tripPlan.summary}</p>
               </div>
+              {authStatus?.authenticated && plannedTrip && (
+                <div className="saved-trip-actions">
+                  <button
+                    className="save-trip-button"
+                    disabled={
+                      isSavingTrip ||
+                      !authStatus.csrf_token ||
+                      authStatus.csrf_token.length === 0
+                    }
+                    onClick={() => void saveCurrentTrip()}
+                    type="button"
+                  >
+                    {isSavingTrip ? "Saving trip..." : "Save this trip"}
+                  </button>
+                  <small>
+                    Saves this itinerary snapshot to your account. It is not a
+                    booking.
+                  </small>
+                </div>
+              )}
 
               <div className="agent-result-grid">
                 {[
@@ -980,13 +1517,19 @@ export default function Home() {
           </article>
           <article>
             <span>02</span>
-            <h3>Compare the pieces</h3>
-            <p>Flight, stay, and activity comparisons are coming in later phases.</p>
+            <h3>Explore mapped places</h3>
+            <p>
+              Review nearby map listings while flight fares and lodging prices
+              remain unavailable.
+            </p>
           </article>
           <article>
             <span>03</span>
             <h3>Stay in control</h3>
-            <p>You review every plan. Nothing gets booked without your approval.</p>
+            <p>
+              Review every plan. TripPilot does not make reservations or
+              bookings.
+            </p>
           </article>
         </div>
       </section>
