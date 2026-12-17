@@ -608,6 +608,70 @@ input:focus-visible {
   font-size: 8px;
 }
 
+.place-list {
+  border-top: 1px solid #e5e9e3;
+  list-style: none;
+  margin: 11px 0 0;
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 3px 0 0;
+}
+
+.place-list-item {
+  align-items: center;
+  border-bottom: 1px solid #e9ede7;
+  display: flex;
+  gap: 8px;
+  justify-content: space-between;
+  padding: 8px 0;
+}
+
+.place-list-item:last-child {
+  border-bottom: 0;
+}
+
+.place-list-item > span {
+  min-width: 0;
+}
+
+.place-list-item strong,
+.place-list-item small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.place-list-item strong {
+  font-size: 9px;
+}
+
+.place-list-item small {
+  margin-top: 3px;
+}
+
+.place-list-item a {
+  color: #42644b;
+  flex: 0 0 auto;
+  font-size: 8px;
+  font-weight: 700;
+}
+
+.place-list-item a:hover,
+.osm-attribution a:hover {
+  text-decoration: underline;
+}
+
+.osm-attribution {
+  color: #718078;
+  font-size: 9px;
+  line-height: 1.6;
+  margin: 11px 0 0;
+}
+
+.osm-attribution a {
+  color: #42644b;
+  font-weight: 600;
+}
+
 .budget-result-card {
   background: #f3f6ed;
   margin-top: 9px;

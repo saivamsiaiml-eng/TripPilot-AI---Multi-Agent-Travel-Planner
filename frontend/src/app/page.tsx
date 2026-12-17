@@ -29,10 +29,31 @@ type Feedback = {
   message: string;
 };
 
-type SpecialistResult = {
+type FlightResult = {
   status: "not_configured";
   results_count: 0;
   message: string;
+};
+
+type PlaceListing = {
+  name: string;
+  category: string;
+  kind: "activity" | "accommodation";
+  latitude: number;
+  longitude: number;
+  osm_type: "node" | "way" | "relation";
+  osm_id: number;
+  source_url: string;
+};
+
+type PlaceSearchResult = {
+  status: "available" | "no_results";
+  provider: "OpenStreetMap";
+  results_count: number;
+  message: string;
+  listings: PlaceListing[];
+  attribution: string;
+  license_url: string;
 };
 
 type BudgetAssessment = {
@@ -44,11 +65,11 @@ type BudgetAssessment = {
 };
 
 type TripPlanResult = {
-  status: "incomplete";
+  status: "partial";
   summary: string;
-  flight: SpecialistResult;
-  accommodation: SpecialistResult;
-  activity: SpecialistResult;
+  flight: FlightResult;
+  accommodation: PlaceSearchResult;
+  activity: PlaceSearchResult;
   budget: BudgetAssessment;
 };
 
@@ -56,12 +77,65 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
-function isSpecialistResult(value: unknown): value is SpecialistResult {
+function isFlightResult(value: unknown): value is FlightResult {
   return (
     isRecord(value) &&
     value.status === "not_configured" &&
     value.results_count === 0 &&
     typeof value.message === "string"
+  );
+}
+
+function isPlaceListing(value: unknown): value is PlaceListing {
+  return (
+    isRecord(value) &&
+    typeof value.name === "string" &&
+    typeof value.category === "string" &&
+    (value.kind === "activity" || value.kind === "accommodation") &&
+    typeof value.latitude === "number" &&
+    Number.isFinite(value.latitude) &&
+    typeof value.longitude === "number" &&
+    Number.isFinite(value.longitude) &&
+    (value.osm_type === "node" ||
+      value.osm_type === "way" ||
+      value.osm_type === "relation") &&
+    typeof value.osm_id === "number" &&
+    Number.isInteger(value.osm_id) &&
+    typeof value.source_url === "string" &&
+    /^https:\/\/www\.openstreetmap\.org\/(node|way|relation)\/\d+$/.test(
+      value.source_url,
+    )
+  );
+}
+
+function isPlaceSearchResult(
+  value: unknown,
+  kind: PlaceListing["kind"],
+): value is PlaceSearchResult {
+  if (
+    !isRecord(value) ||
+    (value.status !== "available" && value.status !== "no_results") ||
+    value.provider !== "OpenStreetMap" ||
+    typeof value.results_count !== "number" ||
+    !Number.isInteger(value.results_count) ||
+    value.results_count < 0 ||
+    typeof value.message !== "string" ||
+    !Array.isArray(value.listings) ||
+    !value.listings.every(
+      (listing) => isPlaceListing(listing) && listing.kind === kind,
+    ) ||
+    value.results_count !== value.listings.length ||
+    typeof value.attribution !== "string" ||
+    value.attribution !== "© OpenStreetMap contributors" ||
+    typeof value.license_url !== "string" ||
+    value.license_url !== "https://www.openstreetmap.org/copyright"
+  ) {
+    return false;
+  }
+
+  return (
+    (value.status === "available" && value.results_count > 0) ||
+    (value.status === "no_results" && value.results_count === 0)
   );
 }
 
@@ -79,11 +153,11 @@ function isBudgetAssessment(value: unknown): value is BudgetAssessment {
 function isTripPlanResult(value: unknown): value is TripPlanResult {
   return (
     isRecord(value) &&
-    value.status === "incomplete" &&
+    value.status === "partial" &&
     typeof value.summary === "string" &&
-    isSpecialistResult(value.flight) &&
-    isSpecialistResult(value.accommodation) &&
-    isSpecialistResult(value.activity) &&
+    isFlightResult(value.flight) &&
+    isPlaceSearchResult(value.accommodation, "accommodation") &&
+    isPlaceSearchResult(value.activity, "activity") &&
     isBudgetAssessment(value.budget)
   );
 }
@@ -483,23 +557,76 @@ export default function Home() {
 
               <div className="agent-result-grid">
                 {[
-                  { name: "Flight agent", report: tripPlan.flight },
                   {
-                    name: "Accommodation agent",
-                    report: tripPlan.accommodation,
+                    name: "Flight agent",
+                    status: "Unavailable",
+                    message: tripPlan.flight.message,
+                    listings: [],
+                    provider: "No flight provider",
                   },
-                  { name: "Activity agent", report: tripPlan.activity },
-                ].map(({ name, report }) => (
+                  {
+                    name: "Lodging map listings",
+                    status:
+                      tripPlan.accommodation.status === "available"
+                        ? "OpenStreetMap data"
+                        : "No results",
+                    message: tripPlan.accommodation.message,
+                    listings: tripPlan.accommodation.listings,
+                    provider: tripPlan.accommodation.provider,
+                  },
+                  {
+                    name: "Activity map listings",
+                    status:
+                      tripPlan.activity.status === "available"
+                        ? "OpenStreetMap data"
+                        : "No results",
+                    message: tripPlan.activity.message,
+                    listings: tripPlan.activity.listings,
+                    provider: tripPlan.activity.provider,
+                  },
+                ].map(({ name, status, message, listings, provider }) => (
                   <article className="agent-result-card" key={name}>
                     <div className="agent-card-heading">
                       <h4>{name}</h4>
-                      <span className="agent-status-pill">Not connected</span>
+                      <span className="agent-status-pill">{status}</span>
                     </div>
-                    <p>{report.message}</p>
-                    <small>{report.results_count} live results</small>
+                    <p>{message}</p>
+                    <small>{provider}</small>
+                    {listings.length > 0 && (
+                      <ul className="place-list">
+                        {listings.map((listing) => (
+                          <li
+                            className="place-list-item"
+                            key={`${listing.osm_type}-${listing.osm_id}`}
+                          >
+                            <span>
+                              <strong>{listing.name}</strong>
+                              <small>{listing.category}</small>
+                            </span>
+                            <a
+                              href={listing.source_url}
+                              rel="noreferrer"
+                              target="_blank"
+                            >
+                              Map
+                            </a>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
                   </article>
                 ))}
               </div>
+              <p className="osm-attribution">
+                Map data:{" "}
+                <a
+                  href={tripPlan.activity.license_url}
+                  rel="noreferrer"
+                  target="_blank"
+                >
+                  {tripPlan.activity.attribution} · Open Database License
+                </a>
+              </p>
 
               <div className="budget-result-card">
                 <div className="agent-card-heading">
@@ -550,8 +677,8 @@ export default function Home() {
           TripPilot AI
         </a>
         <p>
-          Phase 3 local orchestration preview. No live search, data storage,
-          payment, or booking is performed.
+          Phase 4 uses free OpenStreetMap place data. Flights, availability,
+          prices, payment, and booking are not provided.
         </p>
       </footer>
     </main>

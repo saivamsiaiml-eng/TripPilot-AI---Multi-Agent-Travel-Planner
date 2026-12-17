@@ -1,13 +1,17 @@
+import logging
 import os
 from datetime import date
 from decimal import Decimal
 from typing import Annotated, Literal
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.agents.graph import planner_graph
+from app.providers.openstreetmap import PlaceSearchError
+
+logger = logging.getLogger(__name__)
 
 
 class TripRequest(BaseModel):
@@ -51,6 +55,27 @@ class SpecialistResponse(BaseModel):
     message: str
 
 
+class PlaceListingResponse(BaseModel):
+    name: str
+    category: str
+    kind: Literal["activity", "accommodation"]
+    latitude: float
+    longitude: float
+    osm_type: Literal["node", "way", "relation"]
+    osm_id: int
+    source_url: str
+
+
+class PlaceSearchResponse(BaseModel):
+    status: Literal["available", "no_results"]
+    provider: Literal["OpenStreetMap"]
+    results_count: int
+    message: str
+    listings: list[PlaceListingResponse]
+    attribution: str
+    license_url: str
+
+
 class BudgetResponse(BaseModel):
     status: Literal["unavailable"]
     currency: str
@@ -60,11 +85,11 @@ class BudgetResponse(BaseModel):
 
 
 class TripPlanResponse(BaseModel):
-    status: Literal["incomplete"]
+    status: Literal["partial"]
     summary: str
     flight: SpecialistResponse
-    accommodation: SpecialistResponse
-    activity: SpecialistResponse
+    accommodation: PlaceSearchResponse
+    activity: PlaceSearchResponse
     budget: BudgetResponse
 
 
@@ -111,7 +136,12 @@ def validate_trip(_: TripRequest) -> TripValidationResponse:
     tags=["trips"],
 )
 def plan_trip(request: TripRequest) -> TripPlanResponse:
-    result = planner_graph.invoke({"trip": request.model_dump()})
+    try:
+        result = planner_graph.invoke({"trip": request.model_dump()})
+    except PlaceSearchError as exc:
+        logger.warning("OpenStreetMap place search failed: %s", exc)
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
     return TripPlanResponse(
         status=result["status"],
         summary=result["summary"],
