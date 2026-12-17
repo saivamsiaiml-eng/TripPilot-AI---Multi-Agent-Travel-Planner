@@ -1,0 +1,455 @@
+"use client";
+
+import { useEffect, useState, type FormEvent } from "react";
+
+const API_BASE_URL = (
+  process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://127.0.0.1:8000"
+).replace(/\/$/, "");
+
+const preferenceOptions = [
+  "Food and cafes",
+  "Culture",
+  "Nature",
+  "Relaxation",
+  "Adventure",
+];
+
+type TripForm = {
+  origin: string;
+  destination: string;
+  budget: string;
+  currency: string;
+  departure_date: string;
+  return_date: string;
+  travelers: string;
+};
+
+type Feedback = {
+  kind: "success" | "error";
+  message: string;
+};
+
+function getApiErrorMessage(body: unknown): string | undefined {
+  if (typeof body !== "object" || body === null || !("detail" in body)) {
+    return undefined;
+  }
+
+  const { detail } = body;
+  if (typeof detail === "string") {
+    return detail;
+  }
+
+  if (Array.isArray(detail)) {
+    const messages = detail.flatMap((item) => {
+      if (
+        typeof item === "object" &&
+        item !== null &&
+        "msg" in item &&
+        typeof item.msg === "string"
+      ) {
+        return [item.msg];
+      }
+      return [];
+    });
+    return messages.length > 0 ? messages.join(" ") : undefined;
+  }
+
+  return undefined;
+}
+
+export default function Home() {
+  const [apiStatus, setApiStatus] = useState<
+    "checking" | "online" | "offline"
+  >("checking");
+  const [apiIssue, setApiIssue] = useState("");
+  const [form, setForm] = useState<TripForm>({
+    origin: "",
+    destination: "",
+    budget: "",
+    currency: "USD",
+    departure_date: "",
+    return_date: "",
+    travelers: "1",
+  });
+  const [preferences, setPreferences] = useState<string[]>([]);
+  const [feedback, setFeedback] = useState<Feedback | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  useEffect(() => {
+    const controller = new AbortController();
+
+    async function checkApi() {
+      try {
+        const response = await fetch(`${API_BASE_URL}/health`, {
+          signal: controller.signal,
+        });
+        if (!response.ok) {
+          throw new Error(`API responded with HTTP ${response.status}`);
+        }
+        setApiStatus("online");
+        setApiIssue("");
+      } catch (error) {
+        if (controller.signal.aborted) {
+          return;
+        }
+        setApiStatus("offline");
+        setApiIssue(
+          error instanceof Error ? error.message : "Unknown connection error",
+        );
+      }
+    }
+
+    void checkApi();
+    return () => controller.abort();
+  }, []);
+
+  function updateField<Key extends keyof TripForm>(
+    field: Key,
+    value: TripForm[Key],
+  ) {
+    setForm((current) => ({ ...current, [field]: value }));
+  }
+
+  function togglePreference(preference: string) {
+    setPreferences((current) =>
+      current.includes(preference)
+        ? current.filter((item) => item !== preference)
+        : [...current, preference],
+    );
+  }
+
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setFeedback(null);
+    setIsSubmitting(true);
+
+    try {
+      const response = await fetch(`${API_BASE_URL}/api/v1/trips/validate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...form,
+          budget: Number(form.budget),
+          travelers: Number(form.travelers),
+          preferences,
+        }),
+      });
+
+      const body: unknown = await response.json();
+      if (!response.ok) {
+        throw new Error(
+          getApiErrorMessage(body) ??
+            `Trip validation failed with HTTP ${response.status}`,
+        );
+      }
+
+      if (
+        typeof body !== "object" ||
+        body === null ||
+        !("message" in body) ||
+        typeof body.message !== "string"
+      ) {
+        throw new Error("The API returned an invalid validation response.");
+      }
+
+      setFeedback({ kind: "success", message: body.message });
+    } catch (error) {
+      setFeedback({
+        kind: "error",
+        message:
+          error instanceof Error
+            ? error.message
+            : "An unexpected error occurred while validating your trip.",
+      });
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  return (
+    <main className="site-shell">
+      <header className="site-header">
+        <a className="brand" href="#" aria-label="TripPilot AI home">
+          <span className="brand-mark" aria-hidden="true">
+            TP
+          </span>
+          <span>
+            <strong>TripPilot</strong>
+            <small>AI TRAVEL PLANNER</small>
+          </span>
+        </a>
+        <nav className="header-nav" aria-label="Main navigation">
+          <a href="#planner">Plan a trip</a>
+          <a href="#how-it-works">How it works</a>
+        </nav>
+        <span className="header-note">
+          <span className="status-dot" aria-hidden="true" />
+          Thoughtful travel starts here
+        </span>
+      </header>
+
+      <section className="hero-section" aria-labelledby="hero-title">
+        <div className="hero-copy">
+          <p className="eyebrow">
+            <span className="eyebrow-line" />
+            A BETTER WAY TO GET AWAY
+          </p>
+          <h1 id="hero-title">
+            Big trip energy.
+            <br />
+            <span>Grounded in your budget.</span>
+          </h1>
+          <p className="hero-description">
+            Tell us what matters, and we&apos;ll help you shape a trip that
+            makes room for more of it.
+          </p>
+
+          <div className="preview-card" aria-label="Trip planning preview">
+            <div className="preview-heading">
+              <span>YOUR TRIP, AT A GLANCE</span>
+              <span className="preview-tag">PLANNING PREVIEW</span>
+            </div>
+            <div className="route-preview">
+              <div className="route-stop">
+                <span className="route-dot route-dot-start" />
+                <span>
+                  <small>FROM</small>
+                  <strong>Your starting point</strong>
+                </span>
+              </div>
+              <span className="route-connector" aria-hidden="true">
+                <span />
+                <span />
+                <span />
+              </span>
+              <div className="route-stop">
+                <span className="route-dot route-dot-end" />
+                <span>
+                  <small>TO</small>
+                  <strong>Somewhere wonderful</strong>
+                </span>
+              </div>
+            </div>
+            <div className="preview-divider" />
+            <div className="preview-footer">
+              <span>
+                <small>THE PLAN</small>
+                <strong>More meaning, less guesswork</strong>
+              </span>
+              <span className="balance-mark" aria-hidden="true">
+                <i />
+                <i />
+                <i />
+              </span>
+            </div>
+          </div>
+
+          <p className="hero-footnote">
+            No bookings or live searches happen in this preview.
+          </p>
+        </div>
+
+        <section
+          className="planner-card"
+          id="planner"
+          aria-labelledby="planner-title"
+        >
+          <div className="planner-heading">
+            <div>
+              <p className="step-label">LET&apos;S START WITH THE BASICS</p>
+              <h2 id="planner-title">Where to next?</h2>
+            </div>
+            <span className="step-number" aria-hidden="true">
+              01
+            </span>
+          </div>
+
+          <form className="trip-form" onSubmit={handleSubmit}>
+            <div className="field-grid">
+              <label className="form-field">
+                <span>Leaving from</span>
+                <input
+                  autoComplete="address-level2"
+                  name="origin"
+                  onChange={(event) =>
+                    updateField("origin", event.currentTarget.value)
+                  }
+                  placeholder="City or airport"
+                  required
+                  value={form.origin}
+                />
+              </label>
+              <label className="form-field">
+                <span>Going to</span>
+                <input
+                  autoComplete="address-level2"
+                  name="destination"
+                  onChange={(event) =>
+                    updateField("destination", event.currentTarget.value)
+                  }
+                  placeholder="Your dream destination"
+                  required
+                  value={form.destination}
+                />
+              </label>
+            </div>
+
+            <div className="field-grid">
+              <label className="form-field">
+                <span>Total trip budget</span>
+                <div className="input-with-suffix">
+                  <input
+                    inputMode="decimal"
+                    min="0.01"
+                    name="budget"
+                    onChange={(event) =>
+                      updateField("budget", event.currentTarget.value)
+                    }
+                    placeholder="2,500"
+                    required
+                    step="0.01"
+                    type="number"
+                    value={form.budget}
+                  />
+                  <input
+                    aria-label="Budget currency code"
+                    className="currency-input"
+                    maxLength={3}
+                    name="currency"
+                    onChange={(event) =>
+                      updateField(
+                        "currency",
+                        event.currentTarget.value.toUpperCase(),
+                      )
+                    }
+                    pattern="[A-Z]{3}"
+                    title="Enter a three-letter currency code, such as USD."
+                    value={form.currency}
+                  />
+                </div>
+              </label>
+              <label className="form-field">
+                <span>Travelers</span>
+                <input
+                  max="12"
+                  min="1"
+                  name="travelers"
+                  onChange={(event) =>
+                    updateField("travelers", event.currentTarget.value)
+                  }
+                  required
+                  type="number"
+                  value={form.travelers}
+                />
+              </label>
+            </div>
+
+            <div className="field-grid">
+              <label className="form-field">
+                <span>Departure</span>
+                <input
+                  name="departure_date"
+                  onChange={(event) =>
+                    updateField("departure_date", event.currentTarget.value)
+                  }
+                  required
+                  type="date"
+                  value={form.departure_date}
+                />
+              </label>
+              <label className="form-field">
+                <span>Return</span>
+                <input
+                  name="return_date"
+                  onChange={(event) =>
+                    updateField("return_date", event.currentTarget.value)
+                  }
+                  required
+                  type="date"
+                  value={form.return_date}
+                />
+              </label>
+            </div>
+
+            <fieldset className="preference-fieldset">
+              <legend>What do you want more of?</legend>
+              <div className="preference-list">
+                {preferenceOptions.map((preference) => (
+                  <label className="preference-option" key={preference}>
+                    <input
+                      checked={preferences.includes(preference)}
+                      onChange={() => togglePreference(preference)}
+                      type="checkbox"
+                    />
+                    <span>{preference}</span>
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+
+            {feedback && (
+              <p
+                className={`form-feedback ${feedback.kind}`}
+                role={feedback.kind === "error" ? "alert" : "status"}
+              >
+                {feedback.message}
+              </p>
+            )}
+
+            <div className="form-submit-row">
+              <button className="submit-button" disabled={isSubmitting}>
+                {isSubmitting ? "Checking details..." : "Check my trip details"}
+                <span aria-hidden="true">-&gt;</span>
+              </button>
+              <p>
+                {apiStatus === "online"
+                  ? "API connected"
+                  : apiStatus === "offline"
+                    ? `API unavailable: ${apiIssue}`
+                    : "Connecting to the TripPilot API..."}
+              </p>
+            </div>
+          </form>
+        </section>
+      </section>
+
+      <section
+        className="how-section"
+        id="how-it-works"
+        aria-labelledby="how-title"
+      >
+        <div className="how-heading">
+          <p className="step-label">BUILT AROUND WHAT MATTERS TO YOU</p>
+          <h2 id="how-title">A good trip starts with a good plan.</h2>
+        </div>
+        <div className="how-steps">
+          <article>
+            <span>01</span>
+            <h3>Set your priorities</h3>
+            <p>Share your dates, budget, and the experiences you care about.</p>
+          </article>
+          <article>
+            <span>02</span>
+            <h3>Compare the pieces</h3>
+            <p>Flight, stay, and activity comparisons are coming in later phases.</p>
+          </article>
+          <article>
+            <span>03</span>
+            <h3>Stay in control</h3>
+            <p>You review every plan. Nothing gets booked without your approval.</p>
+          </article>
+        </div>
+      </section>
+
+      <footer className="site-footer">
+        <a className="footer-brand" href="#">
+          TripPilot AI
+        </a>
+        <p>
+          Phase 2 preview. Trip details are validated but not saved; no live
+          search, payment, or booking is performed.
+        </p>
+      </footer>
+    </main>
+  );
+}
