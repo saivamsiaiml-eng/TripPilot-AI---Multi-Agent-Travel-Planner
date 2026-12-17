@@ -6,11 +6,13 @@ within a budget.
 
 ## Project status
 
-**Phase 4: free/open-data place discovery.** The local LangGraph workflow
-searches OpenStreetMap for nearby lodging and activities. If OSM activity
-results are unavailable or empty, it can show nearby English Wikipedia
-articles as informational travel references. Flight fares, accommodation
-availability, prices, ratings, payment, and booking are not provided.
+**Phase 5: transparent budget allowances and itinerary drafts.** The workflow
+uses only real OpenStreetMap activity listings as itinerary stops and prioritizes
+matching categories for selected preferences. It computes daily and
+per-traveler budget allowances from the user's budget, but has no prices to
+confirm actual affordability. Wikipedia article links remain research
+references, not itinerary stops. Flight fares, accommodation availability,
+prices, ratings, payment, and booking are not provided.
 
 ## Architecture
 
@@ -30,11 +32,10 @@ LangGraph supervisor
     |       +-- Accommodation agent: mapped lodging locations
     |       +-- Activity agent: mapped attractions, parks, cafes, restaurants
     |             \-- Wikipedia Geosearch fallback: nearby English articles
+    |-- Budget agent: per-day/per-traveler allowances, not price estimates
+    |-- Itinerary agent: OSM activity stops distributed over trip dates
     v
-Budget agent: no total without actual price data
-            |
-            v
-Supervisor reports available and unavailable data honestly
+Supervisor reports available, unknown, and unavailable data honestly
 ```
 
 ### Provider and cost decisions
@@ -74,16 +75,26 @@ background or scheduled queries.
 
 - `GET /health` checks that the API is running.
 - `POST /api/v1/trips/validate` validates trip details without external calls.
-- `POST /api/v1/trips/plan` runs the supervisor, searches public map and
-  article data for the destination, and returns separate lodging, activity,
-  flight, and budget reports. If Overpass is unavailable but geocoding
-  succeeds, the workflow reports lodging as unavailable and tries Wikipedia
-  for clearly labeled article references.
+-   `POST /api/v1/trips/plan` runs the supervisor, searches public map and
+  article data for the destination, and returns lodging, activity, flight,
+  budget-allowance, and itinerary reports. If Overpass is unavailable but
+  geocoding succeeds, the workflow reports lodging as unavailable and tries
+  Wikipedia for clearly labeled article references. Those references are not
+  used as itinerary stops.
 - `http://127.0.0.1:8000/docs` provides interactive OpenAPI documentation.
 
 The planning endpoint returns `partial` because it cannot retrieve flight fares,
 hotel availability, or prices. Provider outages are reported per agent; no
 synthetic success results are substituted.
+
+The budget report calculates the submitted total divided by travelers and
+calendar days. These are arithmetic allowances only: actual costs, affordability,
+and remaining budget stay unknown until a price provider is available. The
+day-by-day itinerary uses only actual OpenStreetMap activity listings, orders
+preference-matched categories first, and distributes stops across calendar days.
+It does not estimate travel time, opening hours, route quality, activity cost, or
+availability. Trips longer than 90 calendar days receive budget calculations
+but no generated daily itinerary.
 
 ## Development setup (Windows PowerShell)
 
@@ -144,7 +155,7 @@ The frontend reads `NEXT_PUBLIC_API_BASE_URL` and defaults to
 - Only the destination is sent to the public geocoder; dates, budget, traveler
   count, origin, and preferences are not sent to OSM.
 - Do not send personal or confidential data to public geocoding/map services.
-- No payment or booking action exists in this phase.
+- No payment or booking action exists.
 
 ## Current limitations
 
@@ -165,7 +176,11 @@ The frontend reads `NEXT_PUBLIC_API_BASE_URL` and defaults to
   prices, ratings, opening hours, or bookings. A failed Wikipedia request is
   reported as unavailable; no fabricated entries are shown.
 - There are no flight fares, hotel room inventory, ratings, prices, currency
-  conversion, or availability checks; budget estimates remain unavailable.
-- Maps, personalized itineraries, authentication, saved trips, and booking are
-  future work.
+  conversion, or availability checks. Budget allowances do not prove a trip
+  fits the budget.
+- Itinerary stops are only mapped OSM activities. Preference matching is a
+  category heuristic, and stops are not route- or time-optimized. Days remain
+  empty if there are no OSM activity listings; Wikipedia articles are not used
+  as stops.
+- Interactive maps, authentication, saved trips, and booking are future work.
 - Docker, CI, deployment, and portfolio screenshots are also future phases.

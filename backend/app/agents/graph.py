@@ -1,5 +1,5 @@
-from datetime import date
-from decimal import Decimal
+from datetime import date, timedelta
+from decimal import ROUND_DOWN, Decimal
 from typing import Literal, TypedDict
 
 from langgraph.graph import END, START, StateGraph
@@ -52,10 +52,29 @@ class PlaceSearchReport(TypedDict):
 
 
 class BudgetReport(TypedDict):
-    status: Literal["unavailable"]
+    status: Literal["allowance_only"]
     currency: str
+    budget_amount: Decimal
+    trip_days: int
+    nights: int
+    travelers: int
+    per_traveler_budget: Decimal
+    daily_allowance: Decimal
+    daily_allowance_per_traveler: Decimal
     estimated_total: None
     remaining_budget: None
+    message: str
+
+
+class ItineraryDay(TypedDict):
+    day_number: int
+    date: date
+    stops: list[PlaceListing | WikipediaListing]
+
+
+class ItineraryReport(TypedDict):
+    status: Literal["draft", "empty", "unavailable"]
+    days: list[ItineraryDay]
     message: str
 
 
@@ -68,6 +87,7 @@ class PlannerState(TypedDict, total=False):
     accommodation: PlaceSearchReport
     activity: PlaceSearchReport
     budget: BudgetReport
+    itinerary: ItineraryReport
     status: Literal["running", "partial"]
     summary: str
 
@@ -261,15 +281,151 @@ def activity_agent(state: PlannerState) -> dict[str, PlaceSearchReport]:
 
 
 def budget_agent(state: PlannerState) -> dict[str, BudgetReport]:
+    trip = state["trip"]
+    nights = (trip["return_date"] - trip["departure_date"]).days
+    trip_days = nights + 1
+    budget = trip["budget"]
+    cents = Decimal("0.01")
+    per_traveler_budget = (budget / trip["travelers"]).quantize(
+        cents,
+        rounding=ROUND_DOWN,
+    )
+    daily_allowance = (budget / trip_days).quantize(
+        cents,
+        rounding=ROUND_DOWN,
+    )
+    daily_allowance_per_traveler = (
+        budget / (trip["travelers"] * trip_days)
+    ).quantize(cents, rounding=ROUND_DOWN)
+
     return {
         "budget": {
-            "status": "unavailable",
-            "currency": state["trip"]["currency"],
+            "status": "allowance_only",
+            "currency": trip["currency"],
+            "budget_amount": budget,
+            "trip_days": trip_days,
+            "nights": nights,
+            "travelers": trip["travelers"],
+            "per_traveler_budget": per_traveler_budget,
+            "daily_allowance": daily_allowance,
+            "daily_allowance_per_traveler": daily_allowance_per_traveler,
             "estimated_total": None,
             "remaining_budget": None,
             "message": (
-                "A budget estimate cannot be calculated until providers return "
-                "real prices."
+                "Daily and per-traveler amounts are arithmetic budget "
+                "allowances, not price estimates. No provider prices are "
+                "available, so total cost, remaining budget, and affordability "
+                "are unknown."
+            ),
+        }
+    }
+
+
+MAX_ITINERARY_DAYS = 90
+PREFERENCE_CATEGORIES = {
+    "Food and cafes": {"cafe", "restaurant"},
+    "Culture": {
+        "attraction",
+        "museum",
+        "gallery",
+        "monument",
+        "memorial",
+        "castle",
+        "ruins",
+        "archaeological site",
+        "fort",
+        "city gate",
+        "city walls",
+    },
+    "Nature": {"viewpoint", "park", "garden"},
+    "Relaxation": {"park", "garden"},
+    "Adventure": {"theme park", "zoo", "aquarium"},
+}
+
+
+def _prioritize_activities(
+    listings: list[PlaceListing | WikipediaListing],
+    preferences: list[str],
+) -> list[PlaceListing | WikipediaListing]:
+    preferred_categories = set().union(
+        *(PREFERENCE_CATEGORIES.get(preference, set()) for preference in preferences)
+    )
+    return [
+        listing
+        for _, listing in sorted(
+            enumerate(listings),
+            key=lambda item: (
+                item[1]["category"].casefold() not in preferred_categories,
+                item[0],
+            ),
+        )
+    ]
+
+
+def itinerary_agent(state: PlannerState) -> dict[str, ItineraryReport]:
+    trip = state["trip"]
+    trip_days = (trip["return_date"] - trip["departure_date"]).days + 1
+    if trip_days > MAX_ITINERARY_DAYS:
+        return {
+            "itinerary": {
+                "status": "unavailable",
+                "days": [],
+                "message": (
+                    "A day-by-day draft is limited to 90 calendar days in this "
+                    "prototype. Budget allowances are still calculated for the "
+                    "full date range."
+                ),
+            }
+        }
+
+    activity = state["activity"]
+    if (
+        activity["provider"] == "OpenStreetMap"
+        and activity["status"] == "available"
+    ):
+        stops = _prioritize_activities(
+            activity["listings"],
+            trip["preferences"],
+        )
+    else:
+        stops = []
+
+    day_stops: list[list[PlaceListing | WikipediaListing]] = [
+        [] for _ in range(trip_days)
+    ]
+    for index, stop in enumerate(stops):
+        day_stops[index % trip_days].append(stop)
+
+    days = [
+        {
+            "day_number": index + 1,
+            "date": trip["departure_date"] + timedelta(days=index),
+            "stops": stops_for_day,
+        }
+        for index, stops_for_day in enumerate(day_stops)
+    ]
+    if not stops:
+        return {
+            "itinerary": {
+                "status": "empty",
+                "days": days,
+                "message": (
+                    "No OpenStreetMap activity listings are available. Each "
+                    "date is shown with no stops; Wikipedia references are not "
+                    "used as itinerary activities."
+                ),
+            }
+        }
+
+    return {
+        "itinerary": {
+            "status": "draft",
+            "days": days,
+            "message": (
+                "Mapped activities are prioritized by selected preferences "
+                "when their categories match, then distributed across the "
+                "trip dates. This draft is not route-, time-, opening-hours-, "
+                "availability-, or price-optimized."
             ),
         }
     }
@@ -279,9 +435,8 @@ def supervisor_finalize(state: PlannerState) -> dict[str, str]:
     return {
         "status": "partial",
         "summary": (
-            f"{state['activity']['message']} {state['accommodation']['message']} "
-            "Flight fares, accommodation prices, and a trip budget estimate "
-            "remain unavailable."
+            f"{state['budget']['message']} {state['itinerary']['message']} "
+            "Flight fares and accommodation prices remain unavailable."
         ),
     }
 
@@ -294,6 +449,7 @@ def build_planner_graph():
     builder.add_node("accommodation_agent", accommodation_agent)
     builder.add_node("activity_agent", activity_agent)
     builder.add_node("budget_agent", budget_agent)
+    builder.add_node("itinerary_agent", itinerary_agent)
     builder.add_node("supervisor_finalize", supervisor_finalize)
 
     builder.add_edge(START, "supervisor")
@@ -306,7 +462,8 @@ def build_planner_graph():
         ["flight_agent", "accommodation_agent", "activity_agent"],
         "budget_agent",
     )
-    builder.add_edge("budget_agent", "supervisor_finalize")
+    builder.add_edge("budget_agent", "itinerary_agent")
+    builder.add_edge("itinerary_agent", "supervisor_finalize")
     builder.add_edge("supervisor_finalize", END)
     return builder.compile()
 

@@ -8,6 +8,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.agents.graph import planner_graph
+
+
 class TripRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
@@ -73,10 +75,29 @@ class PlaceSearchResponse(BaseModel):
 
 
 class BudgetResponse(BaseModel):
-    status: Literal["unavailable"]
+    status: Literal["allowance_only"]
     currency: str
+    budget_amount: Decimal
+    trip_days: int
+    nights: int
+    travelers: int
+    per_traveler_budget: Decimal
+    daily_allowance: Decimal
+    daily_allowance_per_traveler: Decimal
     estimated_total: Decimal | None
     remaining_budget: Decimal | None
+    message: str
+
+
+class ItineraryDayResponse(BaseModel):
+    day_number: int
+    date: date
+    stops: list[PlaceListingResponse]
+
+
+class ItineraryResponse(BaseModel):
+    status: Literal["draft", "empty", "unavailable"]
+    days: list[ItineraryDayResponse]
     message: str
 
 
@@ -87,6 +108,7 @@ class TripPlanResponse(BaseModel):
     accommodation: PlaceSearchResponse
     activity: PlaceSearchResponse
     budget: BudgetResponse
+    itinerary: ItineraryResponse
 
 
 app = FastAPI(
@@ -141,4 +163,5 @@ def plan_trip(request: TripRequest) -> TripPlanResponse:
         accommodation=result["accommodation"],
         activity=result["activity"],
         budget=result["budget"],
+        itinerary=result["itinerary"],
     )

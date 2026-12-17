@@ -59,10 +59,29 @@ type PlaceSearchResult = {
 };
 
 type BudgetAssessment = {
-  status: "unavailable";
+  status: "allowance_only";
   currency: string;
+  budget_amount: string;
+  trip_days: number;
+  nights: number;
+  travelers: number;
+  per_traveler_budget: string;
+  daily_allowance: string;
+  daily_allowance_per_traveler: string;
   estimated_total: null;
   remaining_budget: null;
+  message: string;
+};
+
+type ItineraryDay = {
+  day_number: number;
+  date: string;
+  stops: PlaceListing[];
+};
+
+type ItineraryResult = {
+  status: "draft" | "empty" | "unavailable";
+  days: ItineraryDay[];
   message: string;
 };
 
@@ -73,6 +92,7 @@ type TripPlanResult = {
   accommodation: PlaceSearchResult;
   activity: PlaceSearchResult;
   budget: BudgetAssessment;
+  itinerary: ItineraryResult;
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -174,11 +194,69 @@ function isPlaceSearchResult(
 function isBudgetAssessment(value: unknown): value is BudgetAssessment {
   return (
     isRecord(value) &&
-    value.status === "unavailable" &&
+    value.status === "allowance_only" &&
     typeof value.currency === "string" &&
+    typeof value.budget_amount === "string" &&
+    /^\d+(?:\.\d{1,2})?$/.test(value.budget_amount) &&
+    typeof value.trip_days === "number" &&
+    Number.isInteger(value.trip_days) &&
+    value.trip_days >= 2 &&
+    typeof value.nights === "number" &&
+    value.nights === value.trip_days - 1 &&
+    typeof value.travelers === "number" &&
+    Number.isInteger(value.travelers) &&
+    value.travelers >= 1 &&
+    typeof value.per_traveler_budget === "string" &&
+    /^\d+(?:\.\d{1,2})?$/.test(value.per_traveler_budget) &&
+    typeof value.daily_allowance === "string" &&
+    /^\d+(?:\.\d{1,2})?$/.test(value.daily_allowance) &&
+    typeof value.daily_allowance_per_traveler === "string" &&
+    /^\d+(?:\.\d{1,2})?$/.test(value.daily_allowance_per_traveler) &&
     value.estimated_total === null &&
     value.remaining_budget === null &&
     typeof value.message === "string"
+  );
+}
+
+function isItineraryResult(value: unknown): value is ItineraryResult {
+  if (
+    !isRecord(value) ||
+    (value.status !== "draft" &&
+      value.status !== "empty" &&
+      value.status !== "unavailable") ||
+    typeof value.message !== "string" ||
+    !Array.isArray(value.days)
+  ) {
+    return false;
+  }
+
+  const validDays = value.days.every(
+    (day, index) =>
+      isRecord(day) &&
+      day.day_number === index + 1 &&
+      typeof day.date === "string" &&
+      /^\d{4}-\d{2}-\d{2}$/.test(day.date) &&
+      Array.isArray(day.stops) &&
+      day.stops.every(
+        (stop) =>
+          isPlaceListing(stop) &&
+          stop.kind === "activity" &&
+          typeof stop.osm_id === "number",
+      ),
+  );
+  if (!validDays) {
+    return false;
+  }
+
+  const hasStops = value.days.some(
+    (day) => isRecord(day) && Array.isArray(day.stops) && day.stops.length > 0,
+  );
+  return (
+    (value.status === "draft" && value.days.length > 0 && hasStops) ||
+    (value.status === "empty" &&
+      value.days.length > 0 &&
+      !hasStops) ||
+    (value.status === "unavailable" && value.days.length === 0)
   );
 }
 
@@ -190,7 +268,8 @@ function isTripPlanResult(value: unknown): value is TripPlanResult {
     isFlightResult(value.flight) &&
     isPlaceSearchResult(value.accommodation, "accommodation") &&
     isPlaceSearchResult(value.activity, "activity") &&
-    isBudgetAssessment(value.budget)
+    isBudgetAssessment(value.budget) &&
+    isItineraryResult(value.itinerary)
   );
 }
 
@@ -682,15 +761,78 @@ export default function Home() {
                   ))}
               </p>
 
+              <div className="budget-result-card itinerary-result-card">
+                <div className="agent-card-heading">
+                  <h4>Day-by-day itinerary</h4>
+                  <span className="agent-status-pill">
+                    {tripPlan.itinerary.status === "draft"
+                      ? "Draft"
+                      : tripPlan.itinerary.status === "empty"
+                        ? "No mapped stops"
+                        : "Unavailable"}
+                  </span>
+                </div>
+                <p>{tripPlan.itinerary.message}</p>
+                {tripPlan.itinerary.days.length > 0 && (
+                  <div className="itinerary-days">
+                    {tripPlan.itinerary.days.map((day) => (
+                      <article className="itinerary-day" key={day.date}>
+                        <h5>
+                          Day {day.day_number} · {day.date}
+                        </h5>
+                        {day.stops.length > 0 ? (
+                          <ul className="place-list">
+                            {day.stops.map((stop) => (
+                              <li
+                                className="place-list-item"
+                                key={stop.source_url}
+                              >
+                                <span>
+                                  <strong>{stop.name}</strong>
+                                  <small>{stop.category}</small>
+                                </span>
+                                <a
+                                  href={stop.source_url}
+                                  rel="noreferrer"
+                                  target="_blank"
+                                >
+                                  Map
+                                </a>
+                              </li>
+                            ))}
+                          </ul>
+                        ) : (
+                          <p className="empty-itinerary-day">
+                            No mapped activity stops for this day.
+                          </p>
+                        )}
+                      </article>
+                    ))}
+                  </div>
+                )}
+              </div>
+
               <div className="budget-result-card">
                 <div className="agent-card-heading">
-                  <h4>Budget agent</h4>
-                  <span className="agent-status-pill">Estimate unavailable</span>
+                  <h4>Budget allowances</h4>
+                  <span className="agent-status-pill">Allowance only</span>
                 </div>
                 <p>{tripPlan.budget.message}</p>
                 <small>
-                  {tripPlan.budget.currency}: no total or remaining budget
-                  calculated
+                  Trip budget: {tripPlan.budget.currency}{" "}
+                  {tripPlan.budget.budget_amount} · {tripPlan.budget.trip_days}{" "}
+                  calendar days · {tripPlan.budget.nights} nights ·{" "}
+                  {tripPlan.budget.travelers} travelers
+                </small>
+                <small>
+                  Per traveler: {tripPlan.budget.currency}{" "}
+                  {tripPlan.budget.per_traveler_budget}
+                </small>
+                <small>
+                  Average per day: {tripPlan.budget.currency}{" "}
+                  {tripPlan.budget.daily_allowance} total ·{" "}
+                  {tripPlan.budget.currency}{" "}
+                  {tripPlan.budget.daily_allowance_per_traveler} per traveler
                 </small>
               </div>
             </div>
@@ -731,9 +873,9 @@ export default function Home() {
           TripPilot AI
         </a>
         <p>
-          Phase 4 uses free OpenStreetMap data and nearby Wikipedia article
-          references. Flights, availability, prices, payment, and booking are
-          not provided.
+          Phase 5 calculates budget allowances and drafts itinerary stops from
+          OpenStreetMap. Actual costs, flight fares, lodging availability,
+          payment, and booking are not provided.
         </p>
       </footer>
     </main>

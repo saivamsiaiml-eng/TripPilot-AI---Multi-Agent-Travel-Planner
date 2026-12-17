@@ -1,4 +1,5 @@
 import asyncio
+from decimal import Decimal
 
 import httpx
 import pytest
@@ -93,10 +94,24 @@ def test_plan_reports_no_results_without_claiming_live_inventory(
     assert result["activity"]["status"] == "no_results"
     assert result["accommodation"]["results_count"] == 0
     assert result["activity"]["results_count"] == 0
-    assert result["budget"]["status"] == "unavailable"
+    assert result["budget"]["status"] == "allowance_only"
     assert result["budget"]["currency"] == "USD"
+    assert Decimal(result["budget"]["budget_amount"]) == Decimal("2500")
+    assert result["budget"]["trip_days"] == 11
+    assert result["budget"]["nights"] == 10
+    assert result["budget"]["travelers"] == 2
+    assert Decimal(result["budget"]["per_traveler_budget"]) == Decimal("1250")
+    assert Decimal(result["budget"]["daily_allowance"]) == Decimal("227.27")
+    assert Decimal(
+        result["budget"]["daily_allowance_per_traveler"]
+    ) == Decimal("113.63")
     assert result["budget"]["estimated_total"] is None
     assert result["budget"]["remaining_budget"] is None
+    assert result["itinerary"]["status"] == "empty"
+    assert len(result["itinerary"]["days"]) == 11
+    assert result["itinerary"]["days"][0]["date"] == "2027-05-10"
+    assert result["itinerary"]["days"][-1]["date"] == "2027-05-20"
+    assert all(not day["stops"] for day in result["itinerary"]["days"])
     assert destinations == ["Tokyo"]
 
 
@@ -151,6 +166,9 @@ def test_plan_returns_real_open_map_listing_shapes_without_inventory_claims(
     assert result["activity"]["license_url"] == (
         "https://www.openstreetmap.org/copyright"
     )
+    assert result["itinerary"]["status"] == "draft"
+    assert result["itinerary"]["days"][0]["stops"][0]["name"] == "City Museum"
+    assert "not route-" in result["itinerary"]["message"]
 
 
 def test_plan_uses_wikipedia_references_when_overpass_is_unavailable(
@@ -197,6 +215,88 @@ def test_plan_uses_wikipedia_references_when_overpass_is_unavailable(
     assert result["activity"]["attribution"] == "Wikipedia contributors"
     assert result["activity"]["license_name"] == "CC BY-SA"
     assert "not verified attractions" in result["activity"]["message"]
+    assert result["itinerary"]["status"] == "empty"
+    assert all(not day["stops"] for day in result["itinerary"]["days"])
+
+
+def test_itinerary_prioritizes_osm_categories_matching_preferences(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        graph_module.place_search,
+        "search",
+        lambda destination: {
+            "destination": destination,
+            "latitude": 35.68,
+            "longitude": 139.69,
+            "activities": [
+                {
+                    "name": "City Cafe",
+                    "category": "Cafe",
+                    "kind": "activity",
+                    "latitude": 35.6,
+                    "longitude": 139.7,
+                    "osm_type": "node",
+                    "osm_id": 321,
+                    "source_url": "https://www.openstreetmap.org/node/321",
+                },
+                {
+                    "name": "City Museum",
+                    "category": "Museum",
+                    "kind": "activity",
+                    "latitude": 35.7,
+                    "longitude": 139.8,
+                    "osm_type": "node",
+                    "osm_id": 654,
+                    "source_url": "https://www.openstreetmap.org/node/654",
+                },
+            ],
+            "accommodations": [],
+        },
+    )
+
+    response = api_request(
+        "POST",
+        "/api/v1/trips/plan",
+        json={**VALID_TRIP, "preferences": ["Culture"]},
+    )
+
+    assert response.status_code == 200
+    days = response.json()["itinerary"]["days"]
+    assert days[0]["stops"][0]["name"] == "City Museum"
+    assert days[1]["stops"][0]["name"] == "City Cafe"
+
+
+def test_long_trip_keeps_budget_math_but_omits_large_itinerary(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        graph_module.place_search,
+        "search",
+        lambda destination: {
+            "destination": destination,
+            "latitude": None,
+            "longitude": None,
+            "activities": [],
+            "accommodations": [],
+        },
+    )
+
+    response = api_request(
+        "POST",
+        "/api/v1/trips/plan",
+        json={
+            **VALID_TRIP,
+            "departure_date": "2027-01-01",
+            "return_date": "2027-04-01",
+        },
+    )
+
+    assert response.status_code == 200
+    result = response.json()
+    assert result["budget"]["trip_days"] == 91
+    assert result["itinerary"]["status"] == "unavailable"
+    assert result["itinerary"]["days"] == []
 
 
 @pytest.mark.parametrize("return_date", ["2027-05-10", "2027-05-09"])
