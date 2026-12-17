@@ -3,11 +3,18 @@ from datetime import date
 from decimal import Decimal
 from typing import Annotated, Literal
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field, model_validator
 
 from app.agents.graph import planner_graph
+from app.providers.stripe_checkout import (
+    StripeCheckoutError,
+    StripeCheckoutNotFound,
+    StripeCheckoutUnavailable,
+    create_test_checkout_session,
+    verify_test_checkout_session,
+)
 
 
 class TripRequest(BaseModel):
@@ -111,6 +118,30 @@ class TripPlanResponse(BaseModel):
     itinerary: ItineraryResponse
 
 
+class TestCheckoutRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    user_approved: Literal[True]
+
+
+class TestCheckoutResponse(BaseModel):
+    session_id: str
+    checkout_url: AnyHttpUrl
+    amount_total: Literal[100]
+    currency: Literal["usd"]
+    mode: Literal["test"]
+    trip_booking_created: Literal[False]
+
+
+class TestCheckoutStatusResponse(BaseModel):
+    status: Literal["paid", "pending", "expired"]
+    amount_total: Literal[100]
+    currency: Literal["usd"]
+    mode: Literal["test"]
+    trip_booking_created: Literal[False]
+    message: str
+
+
 app = FastAPI(
     title="TripPilot AI API",
     description="Local API and LangGraph workflow for the TripPilot AI planner.",
@@ -164,4 +195,56 @@ def plan_trip(request: TripRequest) -> TripPlanResponse:
         activity=result["activity"],
         budget=result["budget"],
         itinerary=result["itinerary"],
+    )
+
+
+@app.post(
+    "/api/v1/payments/test-checkout",
+    response_model=TestCheckoutResponse,
+    tags=["payments"],
+)
+def create_test_checkout(
+    request: TestCheckoutRequest,
+) -> TestCheckoutResponse:
+    if request.user_approved is not True:
+        raise HTTPException(
+            status_code=400,
+            detail="Explicit user approval is required.",
+        )
+
+    try:
+        session = create_test_checkout_session()
+    except StripeCheckoutUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except StripeCheckoutError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    return TestCheckoutResponse(
+        session_id=session["session_id"],
+        checkout_url=session["checkout_url"],
+        amount_total=session["amount_total"],
+        currency=session["currency"],
+        mode="test",
+        trip_booking_created=False,
+    )
+
+
+@app.get(
+    "/api/v1/payments/test-checkout/{session_id}",
+    response_model=TestCheckoutStatusResponse,
+    tags=["payments"],
+)
+def get_test_checkout_status(session_id: str) -> TestCheckoutStatusResponse:
+    try:
+        status = verify_test_checkout_session(session_id)
+    except StripeCheckoutUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except StripeCheckoutNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except StripeCheckoutError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    return TestCheckoutStatusResponse(
+        **status,
+        mode="test",
     )

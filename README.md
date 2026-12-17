@@ -6,13 +6,13 @@ within a budget.
 
 ## Project status
 
-**Phase 5: transparent budget allowances and itinerary drafts.** The workflow
-uses only real OpenStreetMap activity listings as itinerary stops and prioritizes
-matching categories for selected preferences. It computes daily and
-per-traveler budget allowances from the user's budget, but has no prices to
-confirm actual affordability. Wikipedia article links remain research
-references, not itinerary stops. Flight fares, accommodation availability,
-prices, ratings, payment, and booking are not provided.
+**Phase 6: Stripe test-checkout demo.** The workflow uses only real
+OpenStreetMap activity listings as itinerary stops and computes budget
+allowances, not trip costs. A separate, approval-gated Stripe test checkout
+demonstrates hosted checkout and server-side status verification for a fixed
+$1.00 test item. It is not a trip payment and does not create a reservation or
+booking. Flight fares, accommodation availability, and trip prices remain
+unavailable.
 
 ## Architecture
 
@@ -34,16 +34,18 @@ LangGraph supervisor
     |             \-- Wikipedia Geosearch fallback: nearby English articles
     |-- Budget agent: per-day/per-traveler allowances, not price estimates
     |-- Itinerary agent: OSM activity stops distributed over trip dates
+    |-- Stripe sandbox: optional, separately approved $1 integration test only
     v
 Supervisor reports available, unknown, and unavailable data honestly
 ```
 
 ### Provider and cost decisions
 
-The selected providers use public OpenStreetMap data; TripPilot does not use a
-paid provider, set up a billing account, or require an API key for this phase.
-The user must submit a trip request to trigger the search; there are no
-background or scheduled queries.
+Map discovery uses free public OpenStreetMap services and does not require an
+API key. The optional Stripe integration requires a Stripe account and a
+test-mode secret key; it is never called automatically. The user must submit a
+trip request to trigger map searches, and there are no background or scheduled
+queries.
 
 - [Nominatim](https://operations.osmfoundation.org/policies/nominatim/) is used
   for destination geocoding only. Its public service policy allows at most one
@@ -74,6 +76,13 @@ background or scheduled queries.
   pages did not expose current sandbox limits during provider research, so the
   app does not call it. Providers with published order or excess-search fees
   (such as Duffel) are excluded from this free-only implementation.
+- [Stripe Checkout](https://docs.stripe.com/checkout/quickstart) is used only
+  for an explicitly approved, standalone $1.00 USD sandbox integration test.
+  Stripe documents that sandbox transactions do not move funds and provides
+  test card values at its [testing guide](https://docs.stripe.com/testing).
+  Stripe accounts and test keys are required. The server rejects live secret
+  keys. Stripe lists transaction fees for live payments on its
+  [pricing page](https://stripe.com/pricing); no live payment is enabled here.
 
 ## Local API
 
@@ -85,6 +94,12 @@ background or scheduled queries.
   geocoding succeeds, the workflow reports lodging as unavailable and tries
   Wikipedia for clearly labeled article references. Those references are not
   used as itinerary stops.
+- `POST /api/v1/payments/test-checkout` requires `user_approved: true` and
+  creates the fixed $1.00 Stripe test session. Its response is explicitly
+  marked `mode: "test"` and `trip_booking_created: false`.
+- `GET /api/v1/payments/test-checkout/{session_id}` retrieves the session from
+  Stripe and reports `paid`, `pending`, or `expired`. A successful test payment
+  is never reported as a trip booking.
 - `http://127.0.0.1:8000/docs` provides interactive OpenAPI documentation.
 
 The planning endpoint returns `partial` because it cannot retrieve flight fares,
@@ -102,7 +117,18 @@ but no generated daily itinerary.
 
 ## Development setup (Windows PowerShell)
 
-Use two PowerShell terminals from the repository root.
+Use two PowerShell terminals from the repository root. Create an ignored local
+environment file once; add your Stripe **test** secret key there only if you
+want to try the optional checkout:
+
+```powershell
+Copy-Item .env.example .env
+```
+
+In `.env`, set `STRIPE_SECRET_KEY=sk_test_...` and
+`TRIPPILOT_FRONTEND_URL=http://localhost:3000`. Never put keys in
+`.env.example`, source control, or a `NEXT_PUBLIC_` variable. The checkout
+endpoint refuses live Stripe keys.
 
 ### 1. Start the API
 
@@ -110,7 +136,7 @@ Use two PowerShell terminals from the repository root.
 py -m venv backend\.venv
 backend\.venv\Scripts\python.exe -m pip install -e "backend[dev]"
 Set-Location backend
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --env-file ..\.env.example
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --env-file ..\.env
 ```
 
 The API listens at `http://127.0.0.1:8000`. Its interactive API documentation
@@ -153,14 +179,22 @@ The frontend reads `NEXT_PUBLIC_API_BASE_URL` and defaults to
 
 ## Security and data handling
 
-- Never put credentials or real API keys in source control.
+- Never put credentials or real API keys in source control. The ignored local
+  `.env` is for Stripe test keys; live keys are rejected by the checkout flow.
 - `.env.example` contains local-development settings only.
 - Requests are processed in memory; the app does not persist trip details or
   provider results.
+- Stripe Checkout receives only a generic test product and no trip details or
+  personal information. Stripe stores the test session in the account's
+  sandbox; card details are entered on Stripe-hosted Checkout and are never
+  handled or stored by TripPilot. TripPilot does not store a booking or payment
+  record.
 - Only the destination is sent to the public geocoder; dates, budget, traveler
   count, origin, and preferences are not sent to OSM.
 - Do not send personal or confidential data to public geocoding/map services.
-- No payment or booking action exists.
+- The optional Stripe flow is sandbox-only and separate from trip planning.
+  The backend requires explicit approval, verifies session status with Stripe,
+  and never creates a trip booking.
 
 ## Current limitations
 
@@ -188,5 +222,7 @@ The frontend reads `NEXT_PUBLIC_API_BASE_URL` and defaults to
   category heuristic, and stops are not route- or time-optimized. Days remain
   empty if there are no OSM activity listings; Wikipedia articles are not used
   as stops.
-- Interactive maps, authentication, saved trips, and booking are future work.
+- Interactive maps, authentication, saved trips, supplier price quotes, and
+  real bookings are future work. Do not expose the unauthenticated demo API as
+  a public payment service.
 - Docker, CI, deployment, and portfolio screenshots are also future phases.

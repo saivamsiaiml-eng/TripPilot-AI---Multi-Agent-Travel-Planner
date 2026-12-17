@@ -95,6 +95,15 @@ type TripPlanResult = {
   itinerary: ItineraryResult;
 };
 
+type TestCheckoutSession = {
+  session_id: string;
+  checkout_url: string;
+  amount_total: 100;
+  currency: "usd";
+  mode: "test";
+  trip_booking_created: false;
+};
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
@@ -273,6 +282,19 @@ function isTripPlanResult(value: unknown): value is TripPlanResult {
   );
 }
 
+function isTestCheckoutSession(value: unknown): value is TestCheckoutSession {
+  return (
+    isRecord(value) &&
+    typeof value.session_id === "string" &&
+    /^cs_test_[A-Za-z0-9]+$/.test(value.session_id) &&
+    typeof value.checkout_url === "string" &&
+    value.amount_total === 100 &&
+    value.currency === "usd" &&
+    value.mode === "test" &&
+    value.trip_booking_created === false
+  );
+}
+
 function getApiErrorMessage(body: unknown): string | undefined {
   if (typeof body !== "object" || body === null || !("detail" in body)) {
     return undefined;
@@ -319,6 +341,9 @@ export default function Home() {
   const [feedback, setFeedback] = useState<Feedback | null>(null);
   const [tripPlan, setTripPlan] = useState<TripPlanResult | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [testCheckoutApproved, setTestCheckoutApproved] = useState(false);
+  const [isStartingTestCheckout, setIsStartingTestCheckout] = useState(false);
+  const [testCheckoutIssue, setTestCheckoutIssue] = useState("");
 
   useEffect(() => {
     const controller = new AbortController();
@@ -367,6 +392,8 @@ export default function Home() {
     event.preventDefault();
     setFeedback(null);
     setTripPlan(null);
+    setTestCheckoutApproved(false);
+    setTestCheckoutIssue("");
     setIsSubmitting(true);
 
     try {
@@ -404,6 +431,50 @@ export default function Home() {
       });
     } finally {
       setIsSubmitting(false);
+    }
+  }
+
+  async function startTestCheckout() {
+    setTestCheckoutIssue("");
+    setIsStartingTestCheckout(true);
+
+    try {
+      const response = await fetch(
+        `${API_BASE_URL}/api/v1/payments/test-checkout`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ user_approved: true }),
+        },
+      );
+      const body: unknown = await response.json();
+      if (!response.ok) {
+        throw new Error(
+          getApiErrorMessage(body) ??
+            `Stripe test checkout failed with HTTP ${response.status}`,
+        );
+      }
+
+      if (!isTestCheckoutSession(body)) {
+        throw new Error("The API returned an invalid Stripe test session.");
+      }
+
+      const checkoutUrl = new URL(body.checkout_url);
+      if (
+        checkoutUrl.protocol !== "https:" ||
+        checkoutUrl.hostname !== "checkout.stripe.com"
+      ) {
+        throw new Error("The API returned an untrusted Stripe checkout URL.");
+      }
+
+      window.location.assign(checkoutUrl.href);
+    } catch (error) {
+      setTestCheckoutIssue(
+        error instanceof Error
+          ? error.message
+          : "Could not start the Stripe test checkout.",
+      );
+      setIsStartingTestCheckout(false);
     }
   }
 
@@ -835,6 +906,58 @@ export default function Home() {
                   {tripPlan.budget.daily_allowance_per_traveler} per traveler
                 </small>
               </div>
+
+              <section
+                aria-labelledby="test-checkout-title"
+                className="budget-result-card stripe-test-card"
+              >
+                <div className="agent-card-heading">
+                  <h4 id="test-checkout-title">Stripe test checkout</h4>
+                  <span className="agent-status-pill">Sandbox only</span>
+                </div>
+                <p>
+                  This separate $1.00 USD test transaction is only for
+                  demonstrating Stripe Checkout. It is not a trip price, does
+                  not pay for this itinerary, and does not create a booking.
+                  Stripe test transactions do not move funds.
+                </p>
+                <label className="test-checkout-approval">
+                  <input
+                    checked={testCheckoutApproved}
+                    disabled={isStartingTestCheckout}
+                    onChange={(event) => {
+                      setTestCheckoutApproved(event.currentTarget.checked);
+                      setTestCheckoutIssue("");
+                    }}
+                    type="checkbox"
+                  />
+                  <span>
+                    I understand this is a standalone test, not a trip payment
+                    or booking.
+                  </span>
+                </label>
+                {testCheckoutIssue && (
+                  <p className="form-feedback error" role="alert">
+                    {testCheckoutIssue}
+                  </p>
+                )}
+                <button
+                  className="test-checkout-button"
+                  disabled={
+                    !testCheckoutApproved || isStartingTestCheckout
+                  }
+                  onClick={() => void startTestCheckout()}
+                  type="button"
+                >
+                  {isStartingTestCheckout
+                    ? "Connecting to Stripe..."
+                    : "Open $1 Stripe test checkout"}
+                </button>
+                <small>
+                  Requires STRIPE_SECRET_KEY=sk_test_... in the ignored root
+                  .env file loaded by the backend. Live keys are rejected.
+                </small>
+              </section>
             </div>
           )}
         </section>
@@ -873,9 +996,9 @@ export default function Home() {
           TripPilot AI
         </a>
         <p>
-          Phase 5 calculates budget allowances and drafts itinerary stops from
-          OpenStreetMap. Actual costs, flight fares, lodging availability,
-          payment, and booking are not provided.
+          TripPilot calculates budget allowances and drafts itinerary stops
+          from OpenStreetMap. The standalone Stripe sandbox checkout is a $1
+          integration test only; it is not a trip payment or booking.
         </p>
       </footer>
     </main>

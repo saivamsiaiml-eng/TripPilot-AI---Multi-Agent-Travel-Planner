@@ -5,6 +5,7 @@ import httpx
 import pytest
 
 from app.agents import graph as graph_module
+from app import main as main_module
 from app.main import app
 
 VALID_TRIP = {
@@ -320,3 +321,103 @@ def test_trip_validation_rejects_invalid_budget_and_traveler_count() -> None:
         )
 
         assert response.status_code == 422
+
+
+def test_test_checkout_requires_explicit_approval(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    checkout_calls: list[bool] = []
+    monkeypatch.setattr(
+        main_module,
+        "create_test_checkout_session",
+        lambda: checkout_calls.append(True),
+    )
+
+    response = api_request(
+        "POST",
+        "/api/v1/payments/test-checkout",
+        json={"user_approved": False},
+    )
+
+    assert response.status_code == 422
+    assert checkout_calls == []
+
+
+def test_test_checkout_response_is_explicitly_a_test_not_a_booking(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        main_module,
+        "create_test_checkout_session",
+        lambda: {
+            "session_id": "cs_test_abc123",
+            "checkout_url": "https://checkout.stripe.com/c/pay/cs_test_abc123",
+            "amount_total": 100,
+            "currency": "usd",
+        },
+    )
+
+    response = api_request(
+        "POST",
+        "/api/v1/payments/test-checkout",
+        json={"user_approved": True},
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "session_id": "cs_test_abc123",
+        "checkout_url": "https://checkout.stripe.com/c/pay/cs_test_abc123",
+        "amount_total": 100,
+        "currency": "usd",
+        "mode": "test",
+        "trip_booking_created": False,
+    }
+
+
+def test_test_checkout_reports_missing_test_credentials(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def unavailable() -> dict[str, str | int]:
+        raise main_module.StripeCheckoutUnavailable(
+            "Stripe test mode is not configured."
+        )
+
+    monkeypatch.setattr(main_module, "create_test_checkout_session", unavailable)
+
+    response = api_request(
+        "POST",
+        "/api/v1/payments/test-checkout",
+        json={"user_approved": True},
+    )
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Stripe test mode is not configured."
+
+
+def test_checkout_status_endpoint_uses_verified_stripe_status(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        main_module,
+        "verify_test_checkout_session",
+        lambda _: {
+            "status": "paid",
+            "amount_total": 100,
+            "currency": "usd",
+            "trip_booking_created": False,
+            "message": (
+                "Stripe verified the $1.00 test-mode transaction. No trip "
+                "payment or booking was created."
+            ),
+        },
+    )
+
+    response = api_request(
+        "GET",
+        "/api/v1/payments/test-checkout/cs_test_abc123",
+    )
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "paid"
+    assert response.json()["mode"] == "test"
+    assert response.json()["trip_booking_created"] is False
