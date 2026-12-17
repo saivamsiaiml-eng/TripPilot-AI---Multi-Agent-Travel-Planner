@@ -41,19 +41,21 @@ type PlaceListing = {
   kind: "activity" | "accommodation";
   latitude: number;
   longitude: number;
-  osm_type: "node" | "way" | "relation";
-  osm_id: number;
+  osm_type?: "node" | "way" | "relation" | null;
+  osm_id?: number | null;
+  page_id?: number | null;
   source_url: string;
 };
 
 type PlaceSearchResult = {
-  status: "available" | "no_results";
-  provider: "OpenStreetMap";
+  status: "available" | "no_results" | "unavailable";
+  provider: "OpenStreetMap" | "Wikipedia";
   results_count: number;
   message: string;
   listings: PlaceListing[];
   attribution: string;
   license_url: string;
+  license_name: string;
 };
 
 type BudgetAssessment = {
@@ -87,55 +89,85 @@ function isFlightResult(value: unknown): value is FlightResult {
 }
 
 function isPlaceListing(value: unknown): value is PlaceListing {
-  return (
-    isRecord(value) &&
-    typeof value.name === "string" &&
-    typeof value.category === "string" &&
-    (value.kind === "activity" || value.kind === "accommodation") &&
-    typeof value.latitude === "number" &&
-    Number.isFinite(value.latitude) &&
-    typeof value.longitude === "number" &&
-    Number.isFinite(value.longitude) &&
+  if (
+    !isRecord(value) ||
+    typeof value.name !== "string" ||
+    typeof value.category !== "string" ||
+    (value.kind !== "activity" && value.kind !== "accommodation") ||
+    typeof value.latitude !== "number" ||
+    !Number.isFinite(value.latitude) ||
+    typeof value.longitude !== "number" ||
+    !Number.isFinite(value.longitude) ||
+    typeof value.source_url !== "string"
+  ) {
+    return false;
+  }
+
+  const isOsmListing =
     (value.osm_type === "node" ||
       value.osm_type === "way" ||
       value.osm_type === "relation") &&
     typeof value.osm_id === "number" &&
     Number.isInteger(value.osm_id) &&
-    typeof value.source_url === "string" &&
     /^https:\/\/www\.openstreetmap\.org\/(node|way|relation)\/\d+$/.test(
       value.source_url,
-    )
-  );
+    );
+  const isWikipediaListing =
+    typeof value.page_id === "number" &&
+    Number.isInteger(value.page_id) &&
+    value.kind === "activity" &&
+    /^https:\/\/en\.wikipedia\.org\/\?curid=\d+$/.test(value.source_url);
+
+  return isOsmListing || isWikipediaListing;
 }
 
 function isPlaceSearchResult(
   value: unknown,
   kind: PlaceListing["kind"],
 ): value is PlaceSearchResult {
+  const isOpenStreetMap =
+    isRecord(value) && value.provider === "OpenStreetMap";
+  const isWikipedia = isRecord(value) && value.provider === "Wikipedia";
+  const validSource =
+    (isOpenStreetMap &&
+      value.attribution === "© OpenStreetMap contributors" &&
+      value.license_url === "https://www.openstreetmap.org/copyright" &&
+      value.license_name === "Open Database License") ||
+    (isWikipedia &&
+      kind === "activity" &&
+      value.attribution === "Wikipedia contributors" &&
+      value.license_url ===
+        "https://en.wikipedia.org/wiki/Wikipedia:Reusing_Wikipedia_content" &&
+      value.license_name === "CC BY-SA");
+
   if (
     !isRecord(value) ||
-    (value.status !== "available" && value.status !== "no_results") ||
-    value.provider !== "OpenStreetMap" ||
+    (value.status !== "available" &&
+      value.status !== "no_results" &&
+      value.status !== "unavailable") ||
+    !validSource ||
     typeof value.results_count !== "number" ||
     !Number.isInteger(value.results_count) ||
     value.results_count < 0 ||
     typeof value.message !== "string" ||
     !Array.isArray(value.listings) ||
     !value.listings.every(
-      (listing) => isPlaceListing(listing) && listing.kind === kind,
+      (listing) =>
+        isPlaceListing(listing) &&
+        listing.kind === kind &&
+        (value.provider === "Wikipedia"
+          ? typeof listing.page_id === "number"
+          : typeof listing.osm_id === "number"),
     ) ||
-    value.results_count !== value.listings.length ||
-    typeof value.attribution !== "string" ||
-    value.attribution !== "© OpenStreetMap contributors" ||
-    typeof value.license_url !== "string" ||
-    value.license_url !== "https://www.openstreetmap.org/copyright"
+    value.results_count !== value.listings.length
   ) {
     return false;
   }
 
   return (
     (value.status === "available" && value.results_count > 0) ||
-    (value.status === "no_results" && value.results_count === 0)
+    ((value.status === "no_results" || value.status === "unavailable") &&
+      value.results_count === 0)
   );
 }
 
@@ -569,17 +601,26 @@ export default function Home() {
                     status:
                       tripPlan.accommodation.status === "available"
                         ? "OpenStreetMap data"
-                        : "No results",
+                        : tripPlan.accommodation.status === "unavailable"
+                          ? "Search unavailable"
+                          : "No results",
                     message: tripPlan.accommodation.message,
                     listings: tripPlan.accommodation.listings,
                     provider: tripPlan.accommodation.provider,
                   },
                   {
-                    name: "Activity map listings",
+                    name:
+                      tripPlan.activity.provider === "Wikipedia"
+                        ? "Nearby travel references"
+                        : "Activity map listings",
                     status:
                       tripPlan.activity.status === "available"
-                        ? "OpenStreetMap data"
-                        : "No results",
+                        ? tripPlan.activity.provider === "Wikipedia"
+                          ? "Wikipedia articles"
+                          : "OpenStreetMap data"
+                        : tripPlan.activity.status === "unavailable"
+                          ? "Search unavailable"
+                          : "No results",
                     message: tripPlan.activity.message,
                     listings: tripPlan.activity.listings,
                     provider: tripPlan.activity.provider,
@@ -597,7 +638,7 @@ export default function Home() {
                         {listings.map((listing) => (
                           <li
                             className="place-list-item"
-                            key={`${listing.osm_type}-${listing.osm_id}`}
+                            key={listing.source_url}
                           >
                             <span>
                               <strong>{listing.name}</strong>
@@ -608,7 +649,7 @@ export default function Home() {
                               rel="noreferrer"
                               target="_blank"
                             >
-                              Map
+                              {listing.page_id ? "Article" : "Map"}
                             </a>
                           </li>
                         ))}
@@ -618,14 +659,27 @@ export default function Home() {
                 ))}
               </div>
               <p className="osm-attribution">
-                Map data:{" "}
-                <a
-                  href={tripPlan.activity.license_url}
-                  rel="noreferrer"
-                  target="_blank"
-                >
-                  {tripPlan.activity.attribution} · Open Database License
-                </a>
+                {[tripPlan.accommodation, tripPlan.activity]
+                  .filter(
+                    (source, index, sources) =>
+                      sources.findIndex(
+                        (candidate) =>
+                          candidate.provider === source.provider &&
+                          candidate.license_url === source.license_url,
+                      ) === index,
+                  )
+                  .map((source) => (
+                    <span key={source.provider}>
+                      {source.provider} attribution:{" "}
+                      <a
+                        href={source.license_url}
+                        rel="noreferrer"
+                        target="_blank"
+                      >
+                        {source.attribution} · {source.license_name}
+                      </a>{" "}
+                    </span>
+                  ))}
               </p>
 
               <div className="budget-result-card">
@@ -677,8 +731,9 @@ export default function Home() {
           TripPilot AI
         </a>
         <p>
-          Phase 4 uses free OpenStreetMap place data. Flights, availability,
-          prices, payment, and booking are not provided.
+          Phase 4 uses free OpenStreetMap data and nearby Wikipedia article
+          references. Flights, availability, prices, payment, and booking are
+          not provided.
         </p>
       </footer>
     </main>

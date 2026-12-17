@@ -9,8 +9,17 @@ from app.providers.openstreetmap import (
     OSM_ATTRIBUTION,
     OSM_LICENSE_URL,
     PlaceListing,
+    PlaceSearchError,
     PlaceSearchResult,
     place_search,
+)
+from app.providers.wikipedia import (
+    WIKIPEDIA_ATTRIBUTION,
+    WIKIPEDIA_LICENSE_NAME,
+    WIKIPEDIA_LICENSE_URL,
+    WikipediaListing,
+    WikipediaSearchError,
+    wikipedia_place_search,
 )
 
 
@@ -32,13 +41,14 @@ class SpecialistReport(TypedDict):
 
 
 class PlaceSearchReport(TypedDict):
-    status: Literal["available", "no_results"]
-    provider: Literal["OpenStreetMap"]
+    status: Literal["available", "no_results", "unavailable"]
+    provider: Literal["OpenStreetMap", "Wikipedia"]
     results_count: int
     message: str
-    listings: list[PlaceListing]
+    listings: list[PlaceListing | WikipediaListing]
     attribution: str
     license_url: str
+    license_name: str
 
 
 class BudgetReport(TypedDict):
@@ -53,6 +63,8 @@ class PlannerState(TypedDict, total=False):
     trip: TripCriteria
     flight: SpecialistReport
     open_data_places: PlaceSearchResult
+    open_data_error: str
+    destination_coordinates: tuple[float, float] | None
     accommodation: PlaceSearchReport
     activity: PlaceSearchReport
     budget: BudgetReport
@@ -82,23 +94,60 @@ def flight_agent(_: PlannerState) -> dict[str, SpecialistReport]:
     }
 
 
-def open_data_lookup(state: PlannerState) -> dict[str, PlaceSearchResult]:
-    places = place_search.search(state["trip"]["destination"])
-    return {"open_data_places": places}
+def open_data_lookup(state: PlannerState) -> dict[str, object]:
+    try:
+        places = place_search.search(state["trip"]["destination"])
+    except PlaceSearchError as exc:
+        return {
+            "open_data_error": str(exc),
+            "destination_coordinates": exc.coordinates,
+        }
+    return {
+        "open_data_places": places,
+        "destination_coordinates": (
+            (places["latitude"], places["longitude"])
+            if places["latitude"] is not None
+            and places["longitude"] is not None
+            else None
+        ),
+    }
 
 
 def dispatch_place_agents(state: PlannerState) -> list[Send]:
-    places = state["open_data_places"]
+    agent_state = {
+        "trip": state["trip"],
+        "open_data_places": state.get("open_data_places"),
+        "open_data_error": state.get("open_data_error"),
+        "destination_coordinates": state.get("destination_coordinates"),
+    }
     return [
-        Send("accommodation_agent", {"open_data_places": places}),
-        Send("activity_agent", {"open_data_places": places}),
+        Send("accommodation_agent", agent_state),
+        Send("activity_agent", agent_state),
     ]
 
 
 def accommodation_agent(
     state: PlannerState,
 ) -> dict[str, PlaceSearchReport]:
-    result = state["open_data_places"]
+    result = state.get("open_data_places")
+    if result is None:
+        message = state.get("open_data_error") or (
+            "OpenStreetMap lodging data is unavailable because the destination "
+            "could not be geocoded."
+        )
+        return {
+            "accommodation": {
+                "status": "unavailable",
+                "provider": "OpenStreetMap",
+                "results_count": 0,
+                "message": message,
+                "listings": [],
+                "attribution": OSM_ATTRIBUTION,
+                "license_url": OSM_LICENSE_URL,
+                "license_name": "Open Database License",
+            }
+        }
+
     listings = result["accommodations"]
     count = len(listings)
     return {
@@ -120,32 +169,93 @@ def accommodation_agent(
             "listings": listings,
             "attribution": OSM_ATTRIBUTION,
             "license_url": OSM_LICENSE_URL,
+            "license_name": "Open Database License",
         }
     }
 
 
 def activity_agent(state: PlannerState) -> dict[str, PlaceSearchReport]:
-    result = state["open_data_places"]
-    listings = result["activities"]
-    count = len(listings)
+    result = state.get("open_data_places")
+    osm_listings = result["activities"] if result is not None else []
+    if osm_listings:
+        return {
+            "activity": {
+                "status": "available",
+                "provider": "OpenStreetMap",
+                "results_count": len(osm_listings),
+                "message": (
+                    f"Found {len(osm_listings)} mapped attraction, park, or "
+                    f"dining location(s) near {result['destination']}. "
+                    "Listings are not ratings, reservations, or availability."
+                ),
+                "listings": osm_listings,
+                "attribution": OSM_ATTRIBUTION,
+                "license_url": OSM_LICENSE_URL,
+                "license_name": "Open Database License",
+            }
+        }
+
+    coordinates = state.get("destination_coordinates")
+    if coordinates is None:
+        message = state.get("open_data_error") or (
+            "Nearby activity references are unavailable because the "
+            "destination could not be geocoded."
+        )
+        return {
+            "activity": {
+                "status": "unavailable",
+                "provider": "Wikipedia",
+                "results_count": 0,
+                "message": message,
+                "listings": [],
+                "attribution": WIKIPEDIA_ATTRIBUTION,
+                "license_url": WIKIPEDIA_LICENSE_URL,
+                "license_name": WIKIPEDIA_LICENSE_NAME,
+            }
+        }
+
+    try:
+        wikipedia_listings = wikipedia_place_search.search(*coordinates)
+    except WikipediaSearchError as exc:
+        return {
+            "activity": {
+                "status": "unavailable",
+                "provider": "Wikipedia",
+                "results_count": 0,
+                "message": str(exc),
+                "listings": [],
+                "attribution": WIKIPEDIA_ATTRIBUTION,
+                "license_url": WIKIPEDIA_LICENSE_URL,
+                "license_name": WIKIPEDIA_LICENSE_NAME,
+            }
+        }
+
+    count = len(wikipedia_listings)
+    destination = (
+        result["destination"]
+        if result is not None
+        else state["trip"]["destination"]
+    )
     return {
         "activity": {
             "status": "available" if count else "no_results",
-            "provider": "OpenStreetMap",
+            "provider": "Wikipedia",
             "results_count": count,
             "message": (
-                f"Found {count} mapped attraction, park, or dining "
-                f"location(s) near {result['destination']}. Listings are "
-                "not ratings, reservations, or availability."
+                f"Found {count} nearby English Wikipedia article(s) around "
+                f"{destination}. These are informational references, not "
+                "verified attractions, activities, services, opening hours, "
+                "ratings, or bookings."
                 if count
                 else (
-                    "No mapped attractions, parks, or dining locations were "
-                    "found near this destination."
+                    f"No nearby English Wikipedia articles with coordinates "
+                    f"were found around {destination}."
                 )
             ),
-            "listings": listings,
-            "attribution": OSM_ATTRIBUTION,
-            "license_url": OSM_LICENSE_URL,
+            "listings": wikipedia_listings,
+            "attribution": WIKIPEDIA_ATTRIBUTION,
+            "license_url": WIKIPEDIA_LICENSE_URL,
+            "license_name": WIKIPEDIA_LICENSE_NAME,
         }
     }
 
@@ -166,15 +276,12 @@ def budget_agent(state: PlannerState) -> dict[str, BudgetReport]:
 
 
 def supervisor_finalize(state: PlannerState) -> dict[str, str]:
-    accommodation_count = state["accommodation"]["results_count"]
-    activity_count = state["activity"]["results_count"]
     return {
         "status": "partial",
         "summary": (
-            "OpenStreetMap returned "
-            f"{activity_count} activity and {accommodation_count} lodging "
-            "map listing(s). No flight fares, accommodation availability, "
-            "prices, or budget estimate are available."
+            f"{state['activity']['message']} {state['accommodation']['message']} "
+            "Flight fares, accommodation prices, and a trip budget estimate "
+            "remain unavailable."
         ),
     }
 

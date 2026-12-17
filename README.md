@@ -6,10 +6,11 @@ within a budget.
 
 ## Project status
 
-**Phase 4: free/open-data place search.** The local LangGraph workflow searches
-OpenStreetMap for nearby named lodging and activity points of interest.
-Flight fares, accommodation availability, prices, ratings, payment, and booking
-are not provided.
+**Phase 4: free/open-data place discovery.** The local LangGraph workflow
+searches OpenStreetMap for nearby lodging and activities. If OSM activity
+results are unavailable or empty, it can show nearby English Wikipedia
+articles as informational travel references. Flight fares, accommodation
+availability, prices, ratings, payment, and booking are not provided.
 
 ## Architecture
 
@@ -27,7 +28,8 @@ LangGraph supervisor
     |       v
     |   Overpass API: named OpenStreetMap places within 5 km
     |       +-- Accommodation agent: mapped lodging locations
-    |       +-- Activity agent: attractions, parks, cafes, restaurants
+    |       +-- Activity agent: mapped attractions, parks, cafes, restaurants
+    |             \-- Wikipedia Geosearch fallback: nearby English articles
     v
 Budget agent: no total without actual price data
             |
@@ -55,6 +57,14 @@ background or scheduled queries.
 - [OpenStreetMap data](https://www.openstreetmap.org/copyright) is licensed
   under ODbL. The interface links the required attribution and license. These
   map points do not provide room inventory, availability, ratings, or prices.
+- [Wikipedia's Geosearch API](https://www.mediawiki.org/wiki/API:Geosearch) is
+  used only when OSM activity results are absent. It returns nearby
+  geotagged English Wikipedia article links, not verified attractions,
+  activities, hours, or services. Requests are cached and paced, use a
+  descriptive `TRIPPILOT_WIKIPEDIA_USER_AGENT`, and the interface links both
+  each article and the applicable
+  [reuse guidance](https://en.wikipedia.org/wiki/Wikipedia:Reusing_Wikipedia_content).
+  Article text is not copied into TripPilot.
 - A no-cost live flight-fare provider has not been verified. Amadeus developer
   pages did not expose current sandbox limits during provider research, so the
   app does not call it. Providers with published order or excess-search fees
@@ -64,14 +74,16 @@ background or scheduled queries.
 
 - `GET /health` checks that the API is running.
 - `POST /api/v1/trips/validate` validates trip details without external calls.
-- `POST /api/v1/trips/plan` runs the supervisor, fetches open-map data for the
-  destination, and returns separate lodging, activity, flight, and budget
-  reports.
+- `POST /api/v1/trips/plan` runs the supervisor, searches public map and
+  article data for the destination, and returns separate lodging, activity,
+  flight, and budget reports. If Overpass is unavailable but geocoding
+  succeeds, the workflow reports lodging as unavailable and tries Wikipedia
+  for clearly labeled article references.
 - `http://127.0.0.1:8000/docs` provides interactive OpenAPI documentation.
 
-The planning endpoint returns `partial` because it can list OSM map features but
-cannot retrieve flight fares or hotel availability. An upstream provider error
-returns HTTP 503; no synthetic success results are substituted.
+The planning endpoint returns `partial` because it cannot retrieve flight fares,
+hotel availability, or prices. Provider outages are reported per agent; no
+synthetic success results are substituted.
 
 ## Development setup (Windows PowerShell)
 
@@ -111,13 +123,15 @@ npm.cmd run lint
 npm.cmd run build
 ```
 
-Backend provider tests use `httpx.MockTransport`; they do not call the public
-OpenStreetMap services. Live OSM queries only run when you submit the planning
-form. The API reads `TRIPPILOT_CORS_ORIGINS` from its environment; local defaults
-allow the two common localhost origins on port 3000. The optional
+Backend provider tests use `httpx.MockTransport`; they do not call public data
+services. Live searches only run when you submit the planning form. The API
+reads `TRIPPILOT_CORS_ORIGINS` from its environment; local defaults allow the
+two common localhost origins on port 3000. The optional
 `TRIPPILOT_OSM_USER_AGENT` setting can identify your public project and contact.
 Set `TRIPPILOT_NOMINATIM_URL` or `TRIPPILOT_OVERPASS_URL` to switch public
-endpoints if needed, without changing code.
+endpoints if needed, without changing code. Replace the sample
+`TRIPPILOT_WIKIPEDIA_USER_AGENT` with a descriptive project URL or contact
+before publishing requests.
 The frontend reads `NEXT_PUBLIC_API_BASE_URL` and defaults to
 `http://127.0.0.1:8000`.
 
@@ -139,10 +153,17 @@ The frontend reads `NEXT_PUBLIC_API_BASE_URL` and defaults to
 - The in-memory rate limiter and cache are process-local and intended for a
   single local development worker. Do not expose this public endpoint to
   uncontrolled production traffic; usage limits apply across the whole app.
-- In the current live smoke test, Nominatim geocoded Tokyo but the public
-  Overpass endpoints timed out or returned server errors. The application
-  returned an error instead of invented listings. Automated tests use mocked
-  HTTP responses; live Overpass availability remains unverified.
+- In the current live smoke test, Nominatim geocoded Tokyo, but global Overpass
+  endpoints timed out or returned server errors. A reachable `overpass.osm.ch`
+  instance returned Swiss-area data, not Tokyo data, so it is not used as a
+  global fallback. The workflow now tries Wikipedia Geosearch for nearby
+  article references when OSM activity data are absent; the live Tokyo test
+  returned 10 linked English articles, while lodging remained unavailable.
+  These references are not confirmed attractions or reservations.
+- Wikipedia results are limited to English articles with coordinates. Coverage
+  is sparse and does not provide curated activities, accommodation inventory,
+  prices, ratings, opening hours, or bookings. A failed Wikipedia request is
+  reported as unavailable; no fabricated entries are shown.
 - There are no flight fares, hotel room inventory, ratings, prices, currency
   conversion, or availability checks; budget estimates remain unavailable.
 - Maps, personalized itineraries, authentication, saved trips, and booking are

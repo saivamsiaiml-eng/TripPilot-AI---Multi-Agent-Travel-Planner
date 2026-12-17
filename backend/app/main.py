@@ -1,19 +1,13 @@
-import logging
 import os
 from datetime import date
 from decimal import Decimal
 from typing import Annotated, Literal
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.agents.graph import planner_graph
-from app.providers.openstreetmap import PlaceSearchError
-
-logger = logging.getLogger(__name__)
-
-
 class TripRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
@@ -61,19 +55,21 @@ class PlaceListingResponse(BaseModel):
     kind: Literal["activity", "accommodation"]
     latitude: float
     longitude: float
-    osm_type: Literal["node", "way", "relation"]
-    osm_id: int
+    osm_type: Literal["node", "way", "relation"] | None = None
+    osm_id: int | None = None
+    page_id: int | None = None
     source_url: str
 
 
 class PlaceSearchResponse(BaseModel):
-    status: Literal["available", "no_results"]
-    provider: Literal["OpenStreetMap"]
+    status: Literal["available", "no_results", "unavailable"]
+    provider: Literal["OpenStreetMap", "Wikipedia"]
     results_count: int
     message: str
     listings: list[PlaceListingResponse]
     attribution: str
     license_url: str
+    license_name: str
 
 
 class BudgetResponse(BaseModel):
@@ -136,11 +132,7 @@ def validate_trip(_: TripRequest) -> TripValidationResponse:
     tags=["trips"],
 )
 def plan_trip(request: TripRequest) -> TripPlanResponse:
-    try:
-        result = planner_graph.invoke({"trip": request.model_dump()})
-    except PlaceSearchError as exc:
-        logger.warning("OpenStreetMap place search failed: %s", exc)
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    result = planner_graph.invoke({"trip": request.model_dump()})
 
     return TripPlanResponse(
         status=result["status"],

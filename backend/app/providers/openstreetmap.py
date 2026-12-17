@@ -43,12 +43,23 @@ class PlaceListing(TypedDict):
 
 class PlaceSearchResult(TypedDict):
     destination: str
+    latitude: float | None
+    longitude: float | None
     activities: list[PlaceListing]
     accommodations: list[PlaceListing]
 
 
 class PlaceSearchError(Exception):
     """Raised when an upstream OSM search cannot be completed reliably."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        coordinates: tuple[float, float] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.coordinates = coordinates
 
 
 class OpenStreetMapPlaceSearch:
@@ -137,6 +148,8 @@ class OpenStreetMapPlaceSearch:
             if not geocoded:
                 return {
                     "destination": destination,
+                    "latitude": None,
+                    "longitude": None,
                     "activities": [],
                     "accommodations": [],
                 }
@@ -159,18 +172,25 @@ class OpenStreetMapPlaceSearch:
                 )
 
             overpass_query = self._build_overpass_query(latitude, longitude)
-            response = self._request(
-                client,
-                self._overpass_url,
-                method="POST",
-                data={"data": overpass_query},
-            )
+            try:
+                response = self._request(
+                    client,
+                    self._overpass_url,
+                    method="POST",
+                    data={"data": overpass_query},
+                )
+            except PlaceSearchError as exc:
+                raise PlaceSearchError(
+                    str(exc),
+                    coordinates=(latitude, longitude),
+                ) from exc
 
         if not isinstance(response, dict) or not isinstance(
             response.get("elements"), list
         ):
             raise PlaceSearchError(
-                "OpenStreetMap places returned an unexpected response."
+                "OpenStreetMap places returned an unexpected response.",
+                coordinates=(latitude, longitude),
             )
 
         activities: list[PlaceListing] = []
@@ -193,6 +213,8 @@ class OpenStreetMapPlaceSearch:
 
         return {
             "destination": destination,
+            "latitude": latitude,
+            "longitude": longitude,
             "activities": activities,
             "accommodations": accommodations,
         }

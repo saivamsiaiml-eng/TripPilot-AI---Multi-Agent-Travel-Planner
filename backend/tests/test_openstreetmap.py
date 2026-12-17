@@ -81,6 +81,8 @@ def test_search_geocodes_and_separates_named_activity_and_lodging_features() -> 
         for request in requests
     )
     assert result["destination"] == "Tokyo"
+    assert result["latitude"] == 35.68
+    assert result["longitude"] == 139.69
     assert result["activities"] == [
         {
             "name": "City Museum",
@@ -176,6 +178,8 @@ def test_unknown_destination_returns_empty_lists_without_overpass_call() -> None
 
     assert result["activities"] == []
     assert result["accommodations"] == []
+    assert result["latitude"] is None
+    assert result["longitude"] is None
     assert len(requests) == 1
 
 
@@ -186,6 +190,23 @@ def test_rate_limit_error_is_reported_without_claiming_a_successful_search() -> 
 
     with pytest.raises(PlaceSearchError, match="rate-limiting"):
         service.search("Tokyo")
+
+
+def test_overpass_failure_preserves_geocoded_coordinates_for_fallback() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if str(request.url).startswith(NOMINATIM_URL):
+            return httpx.Response(
+                200,
+                json=[{"lat": "35.68", "lon": "139.69"}],
+            )
+        return httpx.Response(502)
+
+    service, _ = make_service(handler)
+
+    with pytest.raises(PlaceSearchError, match="temporarily unavailable") as exc:
+        service.search("Tokyo")
+
+    assert exc.value.coordinates == (35.68, 139.69)
 
 
 def test_invalid_geocoding_coordinates_are_reported() -> None:

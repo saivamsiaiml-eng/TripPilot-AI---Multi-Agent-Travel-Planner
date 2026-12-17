@@ -54,7 +54,7 @@ def test_trip_validation_is_explicit_about_unimplemented_planning() -> None:
     }
 
 
-def test_plan_runs_open_data_classification_without_claiming_live_results(
+def test_plan_reports_no_results_without_claiming_live_inventory(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     destinations: list[str] = []
@@ -63,6 +63,8 @@ def test_plan_runs_open_data_classification_without_claiming_live_results(
         destinations.append(destination)
         return {
             "destination": destination,
+            "latitude": 35.68,
+            "longitude": 139.69,
             "activities": [],
             "accommodations": [],
         }
@@ -71,6 +73,11 @@ def test_plan_runs_open_data_classification_without_claiming_live_results(
         graph_module.place_search,
         "search",
         search_destination,
+    )
+    monkeypatch.setattr(
+        graph_module.wikipedia_place_search,
+        "search",
+        lambda *_: [],
     )
 
     response = api_request("POST", "/api/v1/trips/plan", json=VALID_TRIP)
@@ -81,7 +88,7 @@ def test_plan_runs_open_data_classification_without_claiming_live_results(
     assert result["flight"]["status"] == "not_configured"
     assert result["flight"]["results_count"] == 0
     assert result["accommodation"]["provider"] == "OpenStreetMap"
-    assert result["activity"]["provider"] == "OpenStreetMap"
+    assert result["activity"]["provider"] == "Wikipedia"
     assert result["accommodation"]["status"] == "no_results"
     assert result["activity"]["status"] == "no_results"
     assert result["accommodation"]["results_count"] == 0
@@ -101,6 +108,8 @@ def test_plan_returns_real_open_map_listing_shapes_without_inventory_claims(
         "search",
         lambda destination: {
             "destination": destination,
+            "latitude": 35.68,
+            "longitude": 139.69,
             "activities": [
                 {
                     "name": "City Museum",
@@ -138,25 +147,56 @@ def test_plan_returns_real_open_map_listing_shapes_without_inventory_claims(
     assert result["activity"]["results_count"] == 1
     assert result["activity"]["listings"][0]["name"] == "City Museum"
     assert result["activity"]["attribution"] == "© OpenStreetMap contributors"
+    assert result["activity"]["license_name"] == "Open Database License"
     assert result["activity"]["license_url"] == (
         "https://www.openstreetmap.org/copyright"
     )
 
 
-def test_plan_returns_service_unavailable_when_open_map_search_fails(
+def test_plan_uses_wikipedia_references_when_overpass_is_unavailable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def fail_search(_: str) -> dict[str, object]:
         from app.providers.openstreetmap import PlaceSearchError
 
-        raise PlaceSearchError("OpenStreetMap search timed out.")
+        raise PlaceSearchError(
+            "OpenStreetMap search timed out.",
+            coordinates=(35.68, 139.69),
+        )
 
     monkeypatch.setattr(graph_module.place_search, "search", fail_search)
+    monkeypatch.setattr(
+        graph_module.wikipedia_place_search,
+        "search",
+        lambda *_: [
+            {
+                "name": "Tokyo Station",
+                "category": "Nearby Wikipedia article",
+                "kind": "activity",
+                "latitude": 35.6808,
+                "longitude": 139.7669,
+                "page_id": 364805,
+                "source_url": "https://en.wikipedia.org/?curid=364805",
+            }
+        ],
+    )
 
     response = api_request("POST", "/api/v1/trips/plan", json=VALID_TRIP)
 
-    assert response.status_code == 503
-    assert response.json()["detail"] == "OpenStreetMap search timed out."
+    assert response.status_code == 200
+    result = response.json()
+    assert result["status"] == "partial"
+    assert result["accommodation"]["status"] == "unavailable"
+    assert result["accommodation"]["provider"] == "OpenStreetMap"
+    assert result["activity"]["status"] == "available"
+    assert result["activity"]["provider"] == "Wikipedia"
+    assert result["activity"]["listings"][0]["page_id"] == 364805
+    assert result["activity"]["listings"][0]["source_url"] == (
+        "https://en.wikipedia.org/?curid=364805"
+    )
+    assert result["activity"]["attribution"] == "Wikipedia contributors"
+    assert result["activity"]["license_name"] == "CC BY-SA"
+    assert "not verified attractions" in result["activity"]["message"]
 
 
 @pytest.mark.parametrize("return_date", ["2027-05-10", "2027-05-09"])
